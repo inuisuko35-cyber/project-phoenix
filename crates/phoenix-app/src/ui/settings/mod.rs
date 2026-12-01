@@ -68,6 +68,14 @@ pub fn ui_font_family(prefs: &Prefs) -> Option<&'static str> {
     UI_FONTS.get(prefs.local.pick(UI_FONT, 0)).and_then(|f| f.1)
 }
 
+/// Extra noise suppression on top of RNNoise: index 0 normal, 1 strong, 2 strongest.
+pub const NS_BOOST: &str = "phx-ns-boost";
+pub const NS_BOOST_DEFAULT: usize = 1;
+
+pub fn ns_boost(prefs: &Prefs) -> u8 {
+    prefs.local.pick(NS_BOOST, NS_BOOST_DEFAULT).min(2) as u8
+}
+
 pub fn hide_promos(prefs: &Prefs) -> bool {
     prefs.local.flag(HIDE_PROMOS, false)
 }

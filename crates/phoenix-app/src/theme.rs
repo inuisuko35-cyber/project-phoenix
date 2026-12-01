@@ -32,6 +32,7 @@ pub fn sync(prefs: &crate::ui::settings::Prefs, window: &mut Window, cx: &mut Ap
     if HIGH_CONTRAST.swap(hc, Ordering::Relaxed) != hc {
         STYLE_GEN.fetch_add(1, Ordering::Relaxed);
     }
+    phoenix_voice::audio::processing::set_suppression_boost(crate::ui::settings::ns_boost(prefs));
     if crate::fonts::set_ui_override(crate::ui::settings::ui_font_family(prefs)) {
         STYLE_GEN.fetch_add(1, Ordering::Relaxed);
         window.refresh();

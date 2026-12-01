@@ -21,18 +21,93 @@ pub struct ChainSettings {
     pub noise_suppression: bool,
     pub noise_cancellation: bool,
     pub agc: bool,
+    /// Extra suppression on top of RNNoise (personal build): 0 off, 1 strong, 2 strongest.
+    /// Strong stacks WebRTC NS before RNNoise and lowers what RNNoise leaves between
+    /// words; strongest uses a harder WebRTC level and a deeper floor.
+    pub boost: u8,
+}
+
+static BOOST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the extra suppression level used with RNNoise (0, 1 or 2). Read on every frame.
+pub fn set_suppression_boost(level: u8) {
+    BOOST.store(level.min(2), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn suppression_boost() -> u8 {
+    BOOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Gain applied after RNNoise from its voice probability. Between words RNNoise
+/// still lets through part of keyboard clicks, breathing and room noise; this
+/// pulls the output down to a floor when no voice is detected, opens at once when
+/// voice comes back and closes slowly after a short hold so word endings stay.
+#[derive(Debug, Clone, Copy)]
+struct ResidualGate {
+    gain: f32,
+    hold: u32,
+}
+
+impl ResidualGate {
+    const HOLD_BLOCKS: u32 = 15;
+
+    fn new() -> Self {
+        Self { gain: 1.0, hold: 0 }
+    }
+
+    fn params(boost: u8) -> (f32, f32) {
+        match boost {
+            0 => (1.0, 0.0),
+            1 => (10f32.powf(-18.0 / 20.0), 0.35),
+            _ => (10f32.powf(-30.0 / 20.0), 0.5),
+        }
+    }
+
+    fn process(&mut self, x: &mut [f32], prob: f32, boost: u8) {
+        let (floor, threshold) = Self::params(boost);
+        if boost == 0 {
+            self.gain = 1.0;
+            return;
+        }
+        if prob >= threshold {
+            self.hold = Self::HOLD_BLOCKS;
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        }
+        let target = if self.hold > 0 { 1.0 } else { floor };
+        let start = self.gain;
+        // Opening reaches full gain within one block; closing takes about 120 ms.
+        let end = if target > start { target } else { (start * 0.85).max(target) };
+        let n = x.len().max(1) as f32;
+        for (i, s) in x.iter_mut().enumerate() {
+            *s *= start + (end - start) * (i as f32 + 1.0) / n;
+        }
+        self.gain = end;
+    }
 }
 
 impl ChainSettings {
-    pub const OFF: Self = Self { echo_cancellation: false, noise_suppression: false, noise_cancellation: false, agc: false };
+    pub const OFF: Self = Self { echo_cancellation: false, noise_suppression: false, noise_cancellation: false, agc: false, boost: 0 };
 
     pub fn from_control(c: &AudioControl) -> Self {
         let krisp = c.noise_cancellation();
-        Self { echo_cancellation: c.echo_cancellation(), noise_suppression: c.noise_suppression() && !krisp, noise_cancellation: krisp, agc: c.agc() }
+        let boost = if krisp { suppression_boost() } else { 0 };
+        Self { echo_cancellation: c.echo_cancellation(), noise_suppression: c.noise_suppression() && !krisp, noise_cancellation: krisp, agc: c.agc(), boost }
     }
 
     fn front(&self) -> bool {
         self.echo_cancellation || self.noise_suppression || self.noise_cancellation
+    }
+
+    /// WebRTC NS level in the front stage, if any: the plain Standard mode, or the
+    /// stage stacked before RNNoise by the strong modes.
+    fn webrtc_ns_level(&self) -> Option<NoiseSuppressionLevel> {
+        match (self.noise_suppression, self.noise_cancellation, self.boost) {
+            (true, _, _) => Some(NoiseSuppressionLevel::High),
+            (false, true, 1) => Some(NoiseSuppressionLevel::High),
+            (false, true, 2..) => Some(NoiseSuppressionLevel::VeryHigh),
+            _ => None,
+        }
     }
 
     pub fn label(&self) -> String {
@@ -44,7 +119,11 @@ impl ChainSettings {
             v.push("webrtc-ns");
         }
         if self.noise_cancellation {
-            v.push("rnnoise");
+            v.push(match self.boost {
+                0 => "rnnoise",
+                1 => "rnnoise-strong",
+                _ => "rnnoise-max",
+            });
         }
         if self.agc {
             v.push("agc2");
@@ -123,7 +202,7 @@ fn front_apm(s: ChainSettings) -> AudioProcessing {
         pipeline: pipeline(),
         high_pass_filter: Some(HighPassFilter::default()),
         echo_canceller: s.echo_cancellation.then(EchoCanceller::default),
-        noise_suppression: s.noise_suppression.then(|| NoiseSuppression { level: NoiseSuppressionLevel::High, ..Default::default() }),
+        noise_suppression: s.webrtc_ns_level().map(|level| NoiseSuppression { level, ..Default::default() }),
         ..Default::default()
     })
 }
@@ -140,6 +219,7 @@ pub struct InputChain {
     settings: ChainSettings,
     front: Option<AudioProcessing>,
     rnn: Option<Box<DenoiseState<'static>>>,
+    residual: ResidualGate,
     agc: Option<AudioProcessing>,
     feed: Option<RenderFeed>,
     capture_delay_ms: u32,
@@ -155,6 +235,7 @@ impl InputChain {
             settings: ChainSettings::OFF,
             front: None,
             rnn: None,
+            residual: ResidualGate::new(),
             agc: None,
             feed,
             capture_delay_ms: 10,
@@ -196,7 +277,7 @@ impl InputChain {
         if s == old {
             return;
         }
-        let front_changed = s.front() != old.front() || s.echo_cancellation != old.echo_cancellation || s.noise_suppression != old.noise_suppression;
+        let front_changed = s.front() != old.front() || s.echo_cancellation != old.echo_cancellation || s.webrtc_ns_level() != old.webrtc_ns_level();
         if front_changed {
             self.front = s.front().then(|| front_apm(s));
         }
@@ -267,10 +348,12 @@ impl InputChain {
             for (d, s) in self.scratch.iter_mut().zip(x.iter()) {
                 *d = s * PCM16;
             }
-            vad = Some(rnn.process_frame(&mut self.out, &self.scratch));
+            let prob = rnn.process_frame(&mut self.out, &self.scratch);
+            vad = Some(prob);
             for (d, s) in x.iter_mut().zip(&self.out) {
                 *d = (s / PCM16).clamp(-1.0, 1.0);
             }
+            self.residual.process(x, prob, self.settings.boost);
         }
         if let Some(apm) = self.agc.as_mut() {
             self.scratch.copy_from_slice(x);
@@ -635,6 +718,8 @@ pub fn self_test_lines() -> Vec<String> {
         ChainSettings::OFF,
         ChainSettings { noise_suppression: true, ..ChainSettings::OFF },
         ChainSettings { noise_cancellation: true, ..ChainSettings::OFF },
+        ChainSettings { noise_cancellation: true, boost: 1, ..ChainSettings::OFF },
+        ChainSettings { noise_cancellation: true, boost: 2, ..ChainSettings::OFF },
         ChainSettings { echo_cancellation: true, noise_cancellation: true, agc: true, ..ChainSettings::OFF },
         ChainSettings { echo_cancellation: true, noise_suppression: true, agc: true, ..ChainSettings::OFF },
     ];
@@ -699,6 +784,56 @@ mod tests {
         assert!(r.noise_reduction_db() > 8.0, "{r:?}");
         assert!(r.snr_gain_db() > 4.0, "{r:?}");
         assert!(r.latency_samples <= BLOCK, "{r:?}");
+    }
+
+    #[test]
+    fn strong_modes_remove_more_noise_and_keep_speech() {
+        let base = noise_report(ChainSettings { noise_cancellation: true, ..ChainSettings::OFF }, 6);
+        let strong = noise_report(ChainSettings { noise_cancellation: true, boost: 1, ..ChainSettings::OFF }, 6);
+        let max = noise_report(ChainSettings { noise_cancellation: true, boost: 2, ..ChainSettings::OFF }, 6);
+        for r in [&base, &strong, &max] {
+            eprintln!("{}: noise -{:.1}dB, speech {:+.1}dB", r.settings.label(), r.noise_reduction_db(), r.speech_out_db - r.speech_in_db);
+        }
+        assert!(strong.noise_reduction_db() > base.noise_reduction_db() + 6.0, "{base:?} {strong:?}");
+        assert!(max.noise_reduction_db() > strong.noise_reduction_db(), "{strong:?} {max:?}");
+        assert!(strong.speech_out_db > base.speech_out_db - 3.0, "{base:?} {strong:?}");
+        assert!(max.speech_out_db > base.speech_out_db - 4.0, "{base:?} {max:?}");
+        assert!(strong.latency_samples <= BLOCK * 2, "{strong:?}");
+    }
+
+    #[test]
+    fn strong_mode_lowers_clicks_between_words() {
+        // Keyboard-like clicks: short decaying bursts every 130 ms, only in pauses.
+        let total = RATE as usize * 6;
+        let mut speech = vec![0.0; total];
+        SyntheticVoice::new(120.0, 0x5eed).fill(&mut speech);
+        let mut noise = vec![0.0; total];
+        SyntheticNoise::new(-50.0, 0xbeef).fill(&mut noise);
+        let period = RATE as usize * 130 / 1000;
+        let mut rng = 0x1234_5678u32;
+        for start in (0..total).step_by(period) {
+            for k in 0..240.min(total - start) {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let white = (rng as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                noise[start + k] += white * 0.25 * (-(k as f32) / 40.0).exp();
+            }
+        }
+        let input: Vec<f32> = speech.iter().zip(&noise).map(|(s, n)| s + n).collect();
+        let run = |boost: u8| {
+            let mut chain = InputChain::new(ChainSettings { noise_cancellation: true, boost, ..ChainSettings::OFF }, None);
+            let mut out = input.clone();
+            for frame in out.as_chunks_mut::<{ BLOCK * 2 }>().0 {
+                chain.process(frame);
+            }
+            let settle = RATE as usize * 2;
+            let guard = BLOCK * 6;
+            energy_db(&out, |i| i >= settle && (0..=guard).step_by(BLOCK).all(|d| !SyntheticVoice::active_at(i.saturating_sub(d)) && !SyntheticVoice::active_at(i + d)))
+        };
+        let (base, strong, max) = (run(0), run(1), run(2));
+        eprintln!("clicks between words: rnnoise={base:.1}dB strong={strong:.1}dB max={max:.1}dB");
+        assert!(strong < base - 8.0, "clicks base={base:.1}dB strong={strong:.1}dB");
     }
 
     #[test]
