@@ -1,0 +1,30 @@
+name: Windows build (personal)
+
+# Builds only the Windows .exe and keeps it as a workflow artifact.
+# No GitHub Release is created. Download it from the run's "Artifacts" section.
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN: discord-phoenix
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: Build release binary
+        run: cargo build --release --locked -p phoenix-app --bin "${{ env.BIN }}" --target x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: discord-phoenix-windows-${{ github.sha }}
+          path: target/x86_64-pc-windows-msvc/release/discord-phoenix.exe
+          retention-days: 30

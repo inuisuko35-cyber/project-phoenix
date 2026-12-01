@@ -12,6 +12,7 @@ use gpui::SharedString;
 const LOCAL_EN: &str = include_str!("../../phoenix-app/locales/en.yml");
 const LOCAL_FR: &str = include_str!("../../phoenix-app/locales/fr.yml");
 const LOCAL_AR: &str = include_str!("../../phoenix-app/locales/ar.yml");
+const LOCAL_JA: &str = include_str!("../../phoenix-app/locales/ja.yml");
 const LOCAL_LOCALE_FILE: &str = "locale_local";
 
 static CURRENT: OnceLock<AtomicUsize> = OnceLock::new();
@@ -26,6 +27,14 @@ fn local_tables() -> &'static (Table, Table) {
 fn arabic_table() -> &'static Table {
     static T: OnceLock<Table> = OnceLock::new();
     T.get_or_init(|| parse_yml(LOCAL_AR))
+}
+
+/// Japanese strings for the keys that have no counterpart in Discord's own
+/// translations (`discord.yml`). The mapped keys still come from the client's
+/// `ja` chunk; this table only fills the gaps that would otherwise be English.
+fn japanese_table() -> &'static Table {
+    static T: OnceLock<Table> = OnceLock::new();
+    T.get_or_init(|| parse_yml(LOCAL_JA))
 }
 
 fn parse_yml(src: &'static str) -> Table {
@@ -144,6 +153,8 @@ fn local_lookup(code: &str, key: &str) -> Option<&'static str> {
         arabic_table().get(key).or_else(|| en.get(key)).copied()
     } else if code == "fr" {
         fr.get(key).or_else(|| en.get(key)).copied()
+    } else if code == "ja" {
+        japanese_table().get(key).or_else(|| en.get(key)).copied()
     } else {
         en.get(key).copied()
     }
@@ -308,6 +319,20 @@ mod tests {
         assert_eq!(t_in("fr", "chat.typing_one", &[("a", "Bob")]).as_ref(), "Bob est en train d'écrire…");
         assert_eq!(t_in("en-US", "no.such.key", &[]).as_ref(), "no.such.key");
         assert_eq!(t_in("de", "status.online", &[]).as_ref(), "Online");
+    }
+
+    #[test]
+    fn japanese_table_fills_unmapped_keys() {
+        let ja = japanese_table();
+        let (en, _) = local_tables();
+        let extra: Vec<_> = ja.keys().filter(|k| !en.contains_key(*k)).collect();
+        assert!(extra.is_empty(), "ja.yml has keys not in en.yml: {extra:?}");
+        for (k, jv) in ja {
+            assert_eq!(holes(en[k]), holes(jv), "placeholder mismatch for {k} in ja");
+        }
+        let unmapped: Vec<_> = en.keys().filter(|k| !messages::mappings().contains_key(*k) && !ja.contains_key(*k)).collect();
+        assert!(unmapped.is_empty(), "ja.yml is missing keys without a Discord mapping: {unmapped:?}");
+        assert_eq!(t_in("ja", "time.today_at", &[("time", "12:00")]).as_ref(), "今日 12:00");
     }
 
     fn holes(s: &str) -> Vec<String> {
