@@ -281,7 +281,11 @@ fn push_video(map: &'static Mutex<Decoders>, user: u64, codec: phoenix_voice::co
     static SOFTWARE_ONLY: AtomicU8 = AtomicU8::new(0);
     let codec_bit = |codec: phoenix_voice::codec::Codec| 1u8 << (codec as u8);
     if let Some(d) = r.get_mut(&user) {
-        let dead = !d.alive();
+        let stalled = d.stalled();
+        if stalled {
+            tracing::warn!(codec = ?d.codec(), decoded = d.decoded(), pushed = d.pushed(), hardware = d.hwaccel(), "video decoder stuck, restarting it");
+        }
+        let dead = !d.alive() || stalled;
         if dead && d.hwaccel() {
             tracing::warn!("hardware video decoder stopped, using the software decoder");
             SOFTWARE_ONLY.fetch_or(codec_bit(d.codec()), Ordering::Relaxed);

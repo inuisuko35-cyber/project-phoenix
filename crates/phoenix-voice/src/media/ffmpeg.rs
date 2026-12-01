@@ -449,9 +449,27 @@ pub struct FfmpegDecoder {
     pub latest: std::sync::Arc<std::sync::Mutex<Option<VideoFrame>>>,
     decoded: std::sync::Arc<std::sync::atomic::AtomicU64>,
     sink: std::sync::Arc<std::sync::Mutex<Option<FrameSink>>>,
+    progress: (u64, std::time::Instant),
 }
 
 impl FfmpegDecoder {
+    /// Frames sent without any new picture before a running decoder counts as stuck.
+    const STALL_FRAMES: u64 = 45;
+    const STALL_TIME: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// True when the decoder still runs but has stopped producing pictures while
+    /// frames keep arriving, as a hardware decoder can do on some Windows GPUs
+    /// instead of exiting. The caller replaces it like a dead one.
+    pub fn stalled(&mut self) -> bool {
+        let decoded = self.decoded();
+        let now = std::time::Instant::now();
+        if decoded != self.progress.0 {
+            self.progress = (decoded, now);
+            return false;
+        }
+        self.pts.saturating_sub(decoded) >= Self::STALL_FRAMES && now.duration_since(self.progress.1) >= Self::STALL_TIME
+    }
+
     pub fn spawn(codec: Codec, max: (u32, u32)) -> Result<Self> {
         Self::spawn_with(codec, max, decoder_hwaccel(codec).as_deref())
     }
@@ -515,7 +533,7 @@ impl FfmpegDecoder {
             let _ = child.wait();
             return Err(Error::Io(e));
         }
-        Ok(Self { child, input, codec, pts: 0, hwaccel: hwaccel.is_some(), latest, decoded, sink })
+        Ok(Self { child, input, codec, pts: 0, hwaccel: hwaccel.is_some(), latest, decoded, sink, progress: (0, std::time::Instant::now()) })
     }
 
     pub fn codec(&self) -> Codec {
@@ -796,5 +814,41 @@ mod bundled_tests {
         let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
         assert_eq!(c, vec![dir.join(name), dir.join("ffmpeg").join("bin").join(name)]);
         assert!(bundled_candidates(None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+
+    #[test]
+    fn decoder_that_stops_producing_pictures_counts_as_stalled() {
+        if !available() {
+            return;
+        }
+        let mut d = FfmpegDecoder::spawn_with(Codec::H264, (320, 180), None).unwrap();
+        assert!(!d.stalled());
+        // Bytes that are not H.264: ffmpeg keeps running but never outputs a picture.
+        for _ in 0..FfmpegDecoder::STALL_FRAMES + 5 {
+            let _ = d.push(&[0, 0, 0, 1, 0x1f, 0xde, 0xad, 0xbe, 0xef]);
+        }
+        assert!(!d.stalled(), "not before the grace time");
+        std::thread::sleep(FfmpegDecoder::STALL_TIME + std::time::Duration::from_millis(200));
+        assert!(d.stalled(), "decoded={} pushed={}", d.decoded(), d.pushed());
+    }
+
+    #[test]
+    fn decoder_that_keeps_decoding_is_not_stalled() {
+        if !available() {
+            return;
+        }
+        let Some(frames) = synthetic_frames(Codec::H264, "testsrc=s=320x180:r=30", 60) else { return };
+        let mut d = FfmpegDecoder::spawn_with(Codec::H264, (320, 180), None).unwrap();
+        for f in &frames {
+            d.push(f).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            assert!(!d.stalled());
+        }
+        assert!(d.decoded() > 0);
     }
 }
