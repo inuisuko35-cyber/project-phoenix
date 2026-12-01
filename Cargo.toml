@@ -43,3 +43,6 @@ gpui-pre = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "a322139
 gpui-pre-wgpu = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "a32213911bd079b34287b568902af4845c288b87" }
 gpui-base = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "a32213911bd079b34287b568902af4845c288b87" }
 gpui-pre-linux = { git = "https://github.com/RoxasYTB/project-phoenix", rev = "a32213911bd079b34287b568902af4845c288b87" }
+# Personal build: crates.io gpui-pre-windows 0.3.12 does not know the `html` field the
+# patched gpui-pre added to ClipboardString (clipboard-html patch), so Windows did not compile.
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
