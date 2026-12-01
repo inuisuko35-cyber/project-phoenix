@@ -880,11 +880,18 @@ static APPEARANCE: &[B] = &[
     B::Custom("sp.ap.banner", theme_banner),
     B::Custom("sp.ap.limited", limited_theme),
     B::Custom("sp.ap.colors", nitro_themes),
+    B::Custom("phx.ct.title", super::personal::custom_theme_editor),
     B::Switch("theme-devices", "sp.ap.sync_devices", "", Bind::Pref(true)),
     B::Switch("theme-profiles", "sp.ap.apply_profiles", "", Bind::Pref(false)),
     B::Related("help", "settings.page.accessibility", "sp.ap.a11y_d", Page::Accessibility),
     B::Divider,
     B::Custom("sp.ap.icon", nitro_app_icon),
+    B::Divider,
+    B::Title("phx.title"),
+    B::Switch(super::HIDE_PROMOS, "phx.hide_promos", "phx.hide_promos_d", Bind::Pref(false)),
+    B::Select(super::UI_FONT, "phx.font", "phx.font_d", &["phx.font_default", "phx.font_yu_gothic", "phx.font_meiryo", "phx.font_biz_ud", "phx.font_noto_jp", "phx.font_segoe"], Pick::Pref(0)),
+    B::Custom("phx.bg", super::personal::background_row),
+    B::Select(super::BG_OPACITY_PREF, "phx.bg_opacity", "", &["phx.bg_op_10", "phx.bg_op_20", "phx.bg_op_35", "phx.bg_op_50", "phx.bg_op_75"], Pick::Pref(1)),
     B::Divider,
     B::Title("sp.ap.t2"),
     B::Legend("sp.ap.media"),
@@ -1781,12 +1788,16 @@ fn nitro_themes(app: &PhoenixApp, cx: &mut Cx) -> AnyElement {
                 }))
             })
     };
+    let custom_on = super::personal::custom_active(app);
     let custom = div()
         .id("nitro-theme-custom")
         .relative()
         .flex_none()
         .size(z(48.))
         .rounded(z(8.))
+        .cursor_pointer()
+        .on_click(cx.listener(|a, _, _, cx| super::personal::activate_custom(a, cx)))
+        .when(custom_on, |d| d.child(selected_ring()))
         .border_1()
         .border_color(c(tok(idx::BORDER_STRONG)))
         .flex()

@@ -20,6 +20,10 @@ pub struct LocalPrefs {
     pub keybinds: Vec<crate::types::keybind::Keybind>,
     pub registered_games: std::collections::BTreeSet<String>,
     pub clips_directory: Option<PathBuf>,
+    /// Chat background picture, copied into the config folder. Local only.
+    pub background_image: Option<PathBuf>,
+    /// Colour theme built in the custom theme editor. Local only, never synced.
+    pub custom_theme: Option<phoenix_theme::client_theme::CustomTheme>,
 }
 
 impl Default for LocalPrefs {
@@ -41,6 +45,8 @@ impl Default for LocalPrefs {
             keybinds: Vec::new(),
             registered_games: Default::default(),
             clips_directory: None,
+            background_image: None,
+            custom_theme: None,
         }
     }
 }
@@ -95,6 +101,16 @@ impl LocalPrefs {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok()))).collect())
                 .unwrap_or_default(),
+            background_image: v.get("background_image").and_then(Value::as_str).map(PathBuf::from).filter(|p| p.is_absolute()),
+            custom_theme: v.get("custom_theme").and_then(|t| {
+                let colors: Vec<u32> = t.get("colors")?.as_array()?.iter().filter_map(|c| u32::try_from(c.as_u64()?).ok()).map(|c| c & 0xFF_FFFF).collect();
+                if colors.is_empty() {
+                    return None;
+                }
+                let angle = t.get("angle").and_then(Value::as_f64).unwrap_or(180.) as f32;
+                let base_mix = t.get("base_mix").and_then(Value::as_f64).unwrap_or(50.) as f32;
+                Some(phoenix_theme::client_theme::CustomTheme { colors, angle: angle.rem_euclid(360.), base_mix: base_mix.clamp(0., 100.) })
+            }),
             keybinds: v.get("keybinds").and_then(Value::as_array).map(|a| a.iter().filter_map(crate::types::keybind::Keybind::from_json).collect()).unwrap_or_default(),
         }
     }
@@ -115,6 +131,8 @@ impl LocalPrefs {
             "trusted_domains": self.trusted_domains,
             "trusted_protocols": self.trusted_protocols,
             "collapsed_in_inbox": self.collapsed_in_inbox,
+            "background_image": self.background_image,
+            "custom_theme": self.custom_theme.as_ref().map(|t| json!({"colors": t.colors, "angle": t.angle, "base_mix": t.base_mix})),
             "keybinds": self.keybinds.iter().map(crate::types::keybind::Keybind::to_json).collect::<Vec<_>>(),
         })
     }
@@ -147,5 +165,28 @@ fn write_prefs(p: &std::path::Path, data: &[u8]) {
     let tmp = p.with_extension("json.tmp");
     if std::fs::write(&tmp, data).is_ok() {
         let _ = std::fs::rename(tmp, p);
+    }
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+
+    #[test]
+    fn custom_theme_and_background_round_trip() {
+        let mut p = LocalPrefs::default();
+        p.custom_theme = Some(phoenix_theme::client_theme::CustomTheme { colors: vec![0xff7eb3, 0x7afcff], angle: 135., base_mix: 60. });
+        p.background_image = Some(std::env::temp_dir().join("bg.png"));
+        let back = LocalPrefs::from_json(&p.to_json());
+        assert_eq!(back.custom_theme, p.custom_theme);
+        assert_eq!(back.background_image, p.background_image);
+    }
+
+    #[test]
+    fn bad_custom_theme_is_ignored() {
+        let v = json!({"custom_theme": {"colors": []}, "background_image": "relative/path.png"});
+        let p = LocalPrefs::from_json(&v);
+        assert!(p.custom_theme.is_none());
+        assert!(p.background_image.is_none());
     }
 }

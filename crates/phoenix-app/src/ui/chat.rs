@@ -131,6 +131,10 @@ pub fn render(app: &PhoenixApp, window: &mut Window, cx: &mut Context<PhoenixApp
                             panels::drop_ended();
                             a.drop_files(paths.paths().to_vec(), direct, window, cx)
                         }))
+                        .when_some(app.prefs.local.background_image.clone(), |d, path| {
+                            let opacity = crate::ui::settings::background_opacity(&app.prefs);
+                            d.child(gpui::img(path).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover).opacity(opacity))
+                        })
                         .children(thread_banner::render(app, cx))
                         .children(crate::ui::join_flow::verification_banner(app, cx))
                         .children(discovery_notice(app, cx))

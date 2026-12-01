@@ -12,6 +12,7 @@ use phoenix_settings_ui::games;
 mod game_media;
 mod nitro;
 mod pages;
+pub mod personal;
 pub mod subscriptions;
 pub mod synced_map;
 pub mod game_draft;
@@ -43,11 +44,44 @@ pub const LOCAL_THEME: &str = "theme-local";
 
 pub const LOCAL_CLIENT_THEME: &str = "client-theme-local";
 
+/// `LOCAL_CLIENT_THEME` value that selects the local custom theme (`LocalPrefs::custom_theme`).
+pub const LOCAL_CUSTOM_THEME: u64 = 10_000;
+/// Hides Nitro, Shop, Quests and gift entry points. Local only.
+pub const HIDE_PROMOS: &str = "phx-hide-promos";
+/// Index into `ui_fonts::CHOICES`. Local only.
+pub const UI_FONT: &str = "phx-font";
+/// Chat background opacity, index into `BG_OPACITY`. Local only.
+pub const BG_OPACITY_PREF: &str = "phx-bg-opacity";
+pub const BG_OPACITY: [f32; 5] = [0.1, 0.2, 0.35, 0.5, 0.75];
+
+/// Fonts offered by the UI font picker: (label key, family). `None` keeps the client font.
+pub const UI_FONTS: [(&str, Option<&str>); 6] = [
+    ("phx.font_default", None),
+    ("phx.font_yu_gothic", Some("Yu Gothic UI")),
+    ("phx.font_meiryo", Some("Meiryo UI")),
+    ("phx.font_biz_ud", Some("BIZ UDPGothic")),
+    ("phx.font_noto_jp", Some("Noto Sans JP")),
+    ("phx.font_segoe", Some("Segoe UI")),
+];
+
+pub fn ui_font_family(prefs: &Prefs) -> Option<&'static str> {
+    UI_FONTS.get(prefs.local.pick(UI_FONT, 0)).and_then(|f| f.1)
+}
+
+pub fn hide_promos(prefs: &Prefs) -> bool {
+    prefs.local.flag(HIDE_PROMOS, false)
+}
+
+pub fn background_opacity(prefs: &Prefs) -> f32 {
+    BG_OPACITY[prefs.local.pick(BG_OPACITY_PREF, 1).min(BG_OPACITY.len() - 1)]
+}
+
 pub fn client_source(prefs: &Prefs) -> Option<crate::theme::client_theme::Source> {
     use crate::theme::client_theme::{Source, by_id};
     let preset = |id: u64| u32::try_from(id).ok().and_then(by_id).map(Source::Preset);
     match prefs.local.ui.get(LOCAL_CLIENT_THEME) {
         Some(0) => None,
+        Some(&LOCAL_CUSTOM_THEME) => prefs.local.custom_theme.clone().map(Source::Custom),
         Some(v) => preset(v - 1),
         None => match &prefs.synced.custom_theme {
             Some(t) => Some(Source::Custom(t.clone())),

@@ -777,6 +777,7 @@ fn dm_top(entity: &Entity<PhoenixApp>, cx: &App) -> impl IntoElement {
     let requests = app.nav.message_requests.len() as u32;
     let pending = app.nav.pending_requests();
     let nitro_tier2 = app.backend.premium_tier2();
+    let hide_promos = crate::ui::settings::hide_promos(&app.prefs);
     let entry = crate::ui::quests_page::sidebar_entry(app.nav.quest_onboarding_dismissed);
     let nav = |id: &'static str, i: Icon, label: SharedString, view: Option<HomeView>, count: u32| {
         let selected = view.is_some_and(|v| v == home);
@@ -870,9 +871,11 @@ fn dm_top(entity: &Entity<PhoenixApp>, cx: &App) -> impl IntoElement {
         .when(requests > 0, |d| {
             d.child(nav("msg-requests", Icon::Envelope, crate::t!("friends.message_requests"), Some(HomeView::MessageRequests), requests))
         })
-        .child(nav("nitro", Icon::Nitro, if nitro_tier2 { crate::t!("dm.nitro") } else { crate::t!("dm.nitro_tab") }, Some(HomeView::Nitro), 0))
-        .child(nav("shop", Icon::Shop, crate::t!("dm.shop"), Some(HomeView::Shop), 0))
-        .child(nav("quests", Icon::Quests, crate::t!("dm.quests"), Some(HomeView::Quests), 0))
+        .when(!hide_promos, |d| {
+            d.child(nav("nitro", Icon::Nitro, if nitro_tier2 { crate::t!("dm.nitro") } else { crate::t!("dm.nitro_tab") }, Some(HomeView::Nitro), 0))
+                .child(nav("shop", Icon::Shop, crate::t!("dm.shop"), Some(HomeView::Shop), 0))
+                .child(nav("quests", Icon::Quests, crate::t!("dm.quests"), Some(HomeView::Quests), 0))
+        })
         .child(div().mx(z(8.)).my(z(12.)).h(z(1.)).bg(t(idx::BORDER_SUBTLE)))
         .child(
             div()

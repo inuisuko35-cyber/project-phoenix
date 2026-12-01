@@ -32,6 +32,10 @@ pub fn sync(prefs: &crate::ui::settings::Prefs, window: &mut Window, cx: &mut Ap
     if HIGH_CONTRAST.swap(hc, Ordering::Relaxed) != hc {
         STYLE_GEN.fetch_add(1, Ordering::Relaxed);
     }
+    if crate::fonts::set_ui_override(crate::ui::settings::ui_font_family(prefs)) {
+        STYLE_GEN.fetch_add(1, Ordering::Relaxed);
+        window.refresh();
+    }
     if client_theme::set_active(crate::ui::settings::client_source(prefs), hc, usize::from(t)) {
         STYLE_GEN.fetch_add(1, Ordering::Relaxed);
     }

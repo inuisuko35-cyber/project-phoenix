@@ -254,7 +254,23 @@ static GG_SANS: AtomicBool = AtomicBool::new(false);
 static GG_MONO: AtomicBool = AtomicBool::new(false);
 static GG_MONO_NAME: parking_lot::RwLock<&'static str> = parking_lot::RwLock::new("gg mono");
 
+static UI_OVERRIDE: parking_lot::RwLock<Option<&'static str>> = parking_lot::RwLock::new(None);
+
+/// Replaces the UI font family with a font installed on the system (personal build).
+/// `None` restores the client font. Returns true when the family changed.
+pub fn set_ui_override(family: Option<&'static str>) -> bool {
+    let mut cur = UI_OVERRIDE.write();
+    if *cur == family {
+        return false;
+    }
+    *cur = family;
+    true
+}
+
 pub fn ui_family() -> &'static str {
+    if let Some(f) = *UI_OVERRIDE.read() {
+        return f;
+    }
     if GG_SANS.load(Ordering::Relaxed) { "gg sans" } else { fallback::noto_family() }
 }
 
