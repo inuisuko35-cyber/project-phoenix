@@ -23,8 +23,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       - name: Build release binary
         run: cargo build --release --locked -p phoenix-app --bin "${{ env.BIN }}" --target x86_64-pc-windows-msvc
+      # Phoenix decodes camera and Go Live video with ffmpeg, which Windows lacks.
+      # Ship a static build next to the exe; Phoenix looks for it there first.
+      - name: Bundle ffmpeg
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/discord-phoenix.exe dist/
+          Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1 | Copy-Item -Destination dist/
+          Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter LICENSE.txt | Select-Object -First 1 | Copy-Item -Destination dist/FFMPEG-LICENSE.txt
+          dist/ffmpeg.exe -hide_banner -decoders | Select-String -Pattern "h264|vp8|av1" | Select-Object -First 5
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: discord-phoenix-windows-${{ github.sha }}
-          path: target/x86_64-pc-windows-msvc/release/discord-phoenix.exe
+          path: dist/
           retention-days: 30

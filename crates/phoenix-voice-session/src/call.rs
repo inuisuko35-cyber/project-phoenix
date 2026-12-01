@@ -1423,6 +1423,12 @@ fn start_watch(st: &mut State, key: String) {
     if st.target.is_some_and(|t| t.channel != k.channel) {
         return;
     }
+    // Without ffmpeg no frame can ever be decoded and the viewer would wait on the
+    // loading screen forever; say why instead.
+    if !phoenix_voice::media::ffmpeg::available() {
+        screen_failed(st, super::MediaFailure::NoFfmpeg);
+        return;
+    }
     let Some(gw) = st.gw.clone() else {
         if std::env::var_os("PHOENIX_VOICE_TRACE").is_some() {
             eprintln!("voice-trace: watch {key}: no gateway");

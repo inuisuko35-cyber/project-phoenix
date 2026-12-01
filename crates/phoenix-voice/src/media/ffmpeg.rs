@@ -8,9 +8,28 @@ use crate::codec::{Codec, H264Profile, VideoEncoderConfig};
 use crate::rtp::h264;
 use crate::{Error, Result};
 
+/// The ffmpeg to run: `PHOENIX_FFMPEG` when set, else an ffmpeg shipped next to the
+/// Phoenix executable (`ffmpeg[.exe]` or `ffmpeg/bin/ffmpeg[.exe]`), else `ffmpeg`
+/// from the PATH. Windows has no ffmpeg by default, so the personal build ships one.
+pub fn ffmpeg_program() -> &'static std::ffi::OsStr {
+    static PROGRAM: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        if let Some(p) = std::env::var_os("PHOENIX_FFMPEG").filter(|p| !p.is_empty()) {
+            return p;
+        }
+        let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf));
+        bundled_candidates(exe_dir.as_deref()).into_iter().find(|p| p.is_file()).map(Into::into).unwrap_or_else(|| "ffmpeg".into())
+    })
+}
+
+fn bundled_candidates(exe_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    exe_dir.map(|d| vec![d.join(name), d.join("ffmpeg").join("bin").join(name)]).unwrap_or_default()
+}
+
 pub fn ffmpeg_command() -> Command {
     #[allow(unused_mut)]
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_program());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -763,5 +782,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(got > 0);
+    }
+}
+
+#[cfg(test)]
+mod bundled_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_ffmpeg_is_looked_up_next_to_the_executable() {
+        let dir = std::path::Path::new("/opt/phoenix");
+        let c = bundled_candidates(Some(dir));
+        let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+        assert_eq!(c, vec![dir.join(name), dir.join("ffmpeg").join("bin").join(name)]);
+        assert!(bundled_candidates(None).is_empty());
     }
 }
