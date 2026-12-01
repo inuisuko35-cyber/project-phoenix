@@ -160,3 +160,27 @@ fn a_member_menu_submenu_at_the_right_edge_opens_on_the_left_of_the_menu(cx: &mu
     assert!(sub[2] <= root[0] + 4.5, "the submenu {sub:?} covers the menu {root:?} instead of opening on its left");
     assert!(sub[0] >= 0., "the submenu {sub:?} left the window");
 }
+
+#[gpui::test]
+fn drafts_stay_in_their_channel(cx: &mut TestAppContext) {
+    let mut qa = setup(cx);
+    let (first, second) = qa.read(|a| {
+        let g = a.sel.guild.unwrap();
+        let mut texts = a.guild_channels[&g].iter().copied().filter(|c| a.channels[c].kind == ChannelKind::Text);
+        (texts.next().unwrap(), texts.next().unwrap())
+    });
+    qa.act(|a, w, cx| a.composer.update(cx, |s, cx| s.set_value("draft for first", w, cx)));
+    qa.act(|a, _, cx| a.select_channel(second, cx));
+    qa.vcx.refresh().unwrap();
+    qa.vcx.run_until_parked();
+    assert_eq!(qa.read(|a| a.sel.channel), Some(second));
+    let text = qa.window.update(&mut qa.vcx, |a, _, cx| a.composer.read(cx).value().to_string()).unwrap();
+    assert_eq!(text, "", "the other channel starts empty");
+    qa.act(|a, w, cx| a.composer.update(cx, |s, cx| s.set_value("draft for second", w, cx)));
+    qa.act(|a, _, cx| a.select_channel(first, cx));
+    qa.vcx.refresh().unwrap();
+    qa.vcx.run_until_parked();
+    let text = qa.window.update(&mut qa.vcx, |a, _, cx| a.composer.read(cx).value().to_string()).unwrap();
+    assert_eq!(text, "draft for first");
+    assert_eq!(qa.read(|a| a.drafts.get(&second).cloned()), Some("draft for second".into()));
+}

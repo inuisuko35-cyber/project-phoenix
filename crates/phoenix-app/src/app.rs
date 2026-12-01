@@ -106,6 +106,12 @@ pub struct PhoenixApp {
 
     pub composer: Entity<gpui_component::input::TextareaState>,
     pub composing: phoenix_backend::state::compose::ComposeState,
+    /// Unsent composer text per channel, like the official client keeps drafts.
+    pub(crate) drafts: HashMap<Id, String>,
+    /// Channel whose draft the composer currently shows.
+    pub(crate) draft_channel: Option<Id>,
+    /// Text just restored from `drafts`; its change event must not send a typing ping.
+    pub(crate) draft_echo: Option<String>,
 
     pub presence: Presence,
     pub vc: phoenix_backend::state::voice::VoiceSlice,
@@ -463,6 +469,9 @@ impl PhoenixApp {
             lists: phoenix_backend::state::lists::ListsSlice::new(message_list),
             composer,
             composing: Default::default(),
+            drafts: HashMap::new(),
+            draft_channel: None,
+            draft_echo: None,
             presence: Presence::Online,
             vc: phoenix_backend::state::voice::VoiceSlice { mic_muted: self_mute, deafened: self_deaf, ..Default::default() },
             clips: Default::default(),
@@ -1366,6 +1375,11 @@ impl PhoenixApp {
 
     fn on_composer_change(&mut self, cx: &mut Context<Self>) {
         ui::chat::rich_input::sync(self, cx);
+        if let Some(echo) = self.draft_echo.take()
+            && self.composer.read(cx).value().as_ref() == echo.as_str()
+        {
+            return;
+        }
         if let Some(ch) = self.sel.channel
             && !self.composer.read(cx).value().is_empty()
         {

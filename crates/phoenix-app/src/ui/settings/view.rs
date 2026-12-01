@@ -605,6 +605,7 @@ fn list_is_empty(q: &str) -> bool {
 
 thread_local! {
     static NAV_PAGE: std::cell::Cell<Option<Page>> = const { std::cell::Cell::new(None) };
+    static NAV_QUERY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static NAV_REVEAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -717,6 +718,11 @@ fn nav(app: &PhoenixApp, inner: Option<f32>, cx: &mut Cx) -> Div {
                 ),
         );
     let query = query(app, cx);
+    // A new search filters the page list; start it from the top, or the first
+    // results stay hidden under the search field when the list was scrolled.
+    if NAV_QUERY.with(|q| q.replace(query.to_string())) != query.as_ref() as &str {
+        crate::ui::chat::scrollbar::handle("settings-nav").set_offset(gpui::point(gpui::px(0.), gpui::px(0.)));
+    }
     let field: AnyElement = match app.settings.as_ref().and_then(|s| s.search.clone()) {
         Some(input) => div()
             .flex_1()
@@ -1197,7 +1203,20 @@ pub fn render(app: &PhoenixApp, window: &mut Window, cx: &mut Cx) -> Option<AnyE
         cx.defer_in(window, |a, window, cx| {
             if a.settings.as_ref().is_some_and(|s| s.search.is_none()) {
                 let input = cx.new(|cx| gpui_component::input::InputState::new(window, cx).placeholder(crate::t!("settings.search")));
-                let sub = cx.observe(&input, |_, _, cx| cx.notify());
+                let sub = cx.observe(&input, |a, input, cx| {
+                    // Show the first page that has a match when the open page has none,
+                    // so a search never leaves the content area empty.
+                    let q = input.read(cx).value().trim().to_lowercase();
+                    let cur = a.settings.as_ref().map(|s| s.page);
+                    if !q.is_empty()
+                        && let Some(cur) = cur
+                        && !super::pages::matches(cur, &q)
+                        && let Some(first) = NAV.iter().flat_map(|(_, pages)| pages.iter().copied()).find(|p| super::pages::matches(*p, &q))
+                    {
+                        go_to_page(a, first, cx);
+                    }
+                    cx.notify()
+                });
                 if let Some(s) = a.settings.as_mut() {
                     s.search = Some(input);
                     s.search_sub = Some(sub);
