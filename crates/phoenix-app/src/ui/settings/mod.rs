@@ -68,12 +68,17 @@ pub fn ui_font_family(prefs: &Prefs) -> Option<&'static str> {
     UI_FONTS.get(prefs.local.pick(UI_FONT, 0)).and_then(|f| f.1)
 }
 
-/// Extra noise suppression on top of RNNoise: index 0 normal, 1 strong, 2 strongest.
-pub const NS_BOOST: &str = "phx-ns-boost";
-pub const NS_BOOST_DEFAULT: usize = 1;
+/// Noise suppression model: 0 DeepFilterNet (default), 1-3 RNNoise normal, strong, strongest.
+pub const NS_MODE: &str = "phx-ns-mode";
 
-pub fn ns_boost(prefs: &Prefs) -> u8 {
-    prefs.local.pick(NS_BOOST, NS_BOOST_DEFAULT).min(2) as u8
+/// (use DeepFilterNet, RNNoise boost level) for the chosen mode.
+pub fn ns_mode(prefs: &Prefs) -> (bool, u8) {
+    match prefs.local.pick(NS_MODE, 0) {
+        0 => (true, 0),
+        1 => (false, 0),
+        2 => (false, 1),
+        _ => (false, 2),
+    }
 }
 
 pub fn hide_promos(prefs: &Prefs) -> bool {

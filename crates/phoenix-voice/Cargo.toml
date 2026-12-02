@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 [features]
 default = []
 opus = ["dep:audiopus"]
-audio = ["opus", "dep:cpal", "dep:sonora", "dep:nnnoiseless"]
+audio = ["opus", "dep:cpal", "dep:sonora", "dep:nnnoiseless", "dep:deep-filter-rt", "dep:ndarray"]
 ffmpeg = []
 vaapi = []
 nvenc = []
@@ -30,6 +30,9 @@ audiopus = { version = "0.2", optional = true }
 cpal = { version = "0.15", optional = true }
 sonora = { version = "0.3", optional = true }
 nnnoiseless = { version = "0.5", default-features = false, optional = true }
+# DeepFilterNet3 with its model embedded: the stronger, Krisp-like noise suppression (personal build).
+deep-filter-rt = { version = "0.2", optional = true }
+ndarray = { version = "0.17", optional = true }
 openmls = "0.9"
 openmls_rust_crypto = "0.6"
 openmls_basic_credential = "0.6"

@@ -25,9 +25,84 @@ pub struct ChainSettings {
     /// Strong stacks WebRTC NS before RNNoise and lowers what RNNoise leaves between
     /// words; strongest uses a harder WebRTC level and a deeper floor.
     pub boost: u8,
+    /// Noise cancellation runs DeepFilterNet3 instead of RNNoise (RNNoise still gives the
+    /// voice probability for the gates).
+    pub deep: bool,
 }
 
 static BOOST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static DEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Chooses DeepFilterNet (true) or RNNoise (false) for noise cancellation. Read on every frame.
+pub fn set_deep_filter(on: bool) {
+    DEEP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn deep_filter() -> bool {
+    DEEP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// DeepFilterNet3 on its own thread-safe state. The model takes a moment to build, so it is
+/// built on a helper thread and RNNoise covers the first frames until it is ready.
+struct DeepStage {
+    df: Option<Box<deep_filter_rt::tract::DfTract>>,
+    loading: Option<std::sync::mpsc::Receiver<Box<deep_filter_rt::tract::DfTract>>>,
+    noisy: ndarray::Array2<f32>,
+    clean: ndarray::Array2<f32>,
+}
+
+impl DeepStage {
+    fn start() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("deepfilter-load".into()).spawn(move || {
+            let rp = deep_filter_rt::tract::RuntimeParams::default_with_ch(1);
+            match deep_filter_rt::tract::DfTract::new(deep_filter_rt::tract::DfParams::default(), &rp) {
+                Ok(df) => {
+                    let _ = tx.send(Box::new(df));
+                }
+                Err(e) => tracing::warn!("DeepFilterNet unavailable, keeping RNNoise: {e}"),
+            }
+        });
+        Self {
+            df: None,
+            loading: spawned.ok().map(|_| rx),
+            noisy: ndarray::Array2::zeros((1, BLOCK)),
+            clean: ndarray::Array2::zeros((1, BLOCK)),
+        }
+    }
+
+    fn ready(&mut self) -> Option<&mut deep_filter_rt::tract::DfTract> {
+        if self.df.is_none()
+            && let Some(rx) = &self.loading
+        {
+            match rx.try_recv() {
+                Ok(df) if df.hop_size == BLOCK && df.sr == RATE as usize => self.df = Some(df),
+                Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.loading = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.df.as_deref_mut()
+    }
+
+    /// Denoises one block in place. False while the model is not ready or on a model error.
+    fn process(&mut self, x: &mut [f32]) -> bool {
+        let Some(df) = self.df.as_deref_mut() else {
+            return false;
+        };
+        self.noisy.as_slice_mut().expect("contiguous").copy_from_slice(x);
+        if df.process(self.noisy.view(), self.clean.view_mut()).is_err() {
+            return false;
+        }
+        for (d, s) in x.iter_mut().zip(self.clean.iter()) {
+            *d = s.clamp(-1.0, 1.0);
+        }
+        true
+    }
+
+    fn delay(&self) -> Option<usize> {
+        self.df.as_ref().map(|d| d.delay())
+    }
+}
 
 /// Sets the extra suppression level used with RNNoise (0, 1 or 2). Read on every frame.
 pub fn set_suppression_boost(level: u8) {
@@ -87,12 +162,16 @@ impl ResidualGate {
 }
 
 impl ChainSettings {
-    pub const OFF: Self = Self { echo_cancellation: false, noise_suppression: false, noise_cancellation: false, agc: false, boost: 0 };
+    pub const OFF: Self = Self { echo_cancellation: false, noise_suppression: false, noise_cancellation: false, agc: false, boost: 0, deep: false };
 
     pub fn from_control(c: &AudioControl) -> Self {
         let krisp = c.noise_cancellation();
-        let boost = if krisp { suppression_boost() } else { 0 };
-        Self { echo_cancellation: c.echo_cancellation(), noise_suppression: c.noise_suppression() && !krisp, noise_cancellation: krisp, agc: c.agc(), boost }
+        // With DeepFilterNet chosen, the Standard noise suppression mode uses it too, so the
+        // stronger model applies whichever suppression the account has on.
+        let deep = deep_filter() && (krisp || c.noise_suppression());
+        let cancel = krisp || deep;
+        let boost = if cancel && !deep { suppression_boost() } else { 0 };
+        Self { echo_cancellation: c.echo_cancellation(), noise_suppression: c.noise_suppression() && !cancel, noise_cancellation: cancel, agc: c.agc(), boost, deep }
     }
 
     fn front(&self) -> bool {
@@ -118,7 +197,9 @@ impl ChainSettings {
         if self.noise_suppression {
             v.push("webrtc-ns");
         }
-        if self.noise_cancellation {
+        if self.deep {
+            v.push("deepfilternet");
+        } else if self.noise_cancellation {
             v.push(match self.boost {
                 0 => "rnnoise",
                 1 => "rnnoise-strong",
@@ -219,6 +300,7 @@ pub struct InputChain {
     settings: ChainSettings,
     front: Option<AudioProcessing>,
     rnn: Option<Box<DenoiseState<'static>>>,
+    deep: Option<DeepStage>,
     residual: ResidualGate,
     agc: Option<AudioProcessing>,
     feed: Option<RenderFeed>,
@@ -235,6 +317,7 @@ impl InputChain {
             settings: ChainSettings::OFF,
             front: None,
             rnn: None,
+            deep: None,
             residual: ResidualGate::new(),
             agc: None,
             feed,
@@ -265,7 +348,11 @@ impl InputChain {
     }
 
     pub fn latency_samples(&self) -> usize {
-        if self.rnn.is_some() { BLOCK } else { 0 }
+        match (self.deep.as_ref().and_then(DeepStage::delay), self.rnn.is_some()) {
+            (Some(d), _) => d,
+            (None, true) => BLOCK,
+            (None, false) => 0,
+        }
     }
 
     pub fn echo_return_loss_enhancement(&self) -> Option<f64> {
@@ -283,6 +370,9 @@ impl InputChain {
         }
         if s.noise_cancellation != old.noise_cancellation {
             self.rnn = s.noise_cancellation.then(DenoiseState::new);
+        }
+        if s.deep != old.deep {
+            self.deep = s.deep.then(DeepStage::start);
         }
         if s.agc != old.agc {
             self.agc = s.agc.then(agc_apm);
@@ -350,10 +440,16 @@ impl InputChain {
             }
             let prob = rnn.process_frame(&mut self.out, &self.scratch);
             vad = Some(prob);
-            for (d, s) in x.iter_mut().zip(&self.out) {
-                *d = (s / PCM16).clamp(-1.0, 1.0);
+            let deep_done = self.deep.as_mut().is_some_and(|d| {
+                d.ready();
+                d.process(x)
+            });
+            if !deep_done {
+                for (d, s) in x.iter_mut().zip(&self.out) {
+                    *d = (s / PCM16).clamp(-1.0, 1.0);
+                }
+                self.residual.process(x, prob, self.settings.boost);
             }
-            self.residual.process(x, prob, self.settings.boost);
         }
         if let Some(apm) = self.agc.as_mut() {
             self.scratch.copy_from_slice(x);
@@ -784,6 +880,39 @@ mod tests {
         assert!(r.noise_reduction_db() > 8.0, "{r:?}");
         assert!(r.snr_gain_db() > 4.0, "{r:?}");
         assert!(r.latency_samples <= BLOCK, "{r:?}");
+    }
+
+    #[test]
+    fn deep_filter_loads_and_removes_more_noise_than_rnnoise() {
+        let mut noise = vec![0.0; RATE as usize * 4];
+        SyntheticNoise::new(-30.0, 0xfeed).fill(&mut noise);
+        let run = |deep: bool| {
+            let mut chain = InputChain::new(ChainSettings { noise_cancellation: true, deep, ..ChainSettings::OFF }, None);
+            if deep {
+                let start = Instant::now();
+                let mut silence = [0.0f32; BLOCK * 2];
+                while chain.latency_samples() != 1440 {
+                    assert!(start.elapsed() < std::time::Duration::from_secs(60), "model never loaded");
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    chain.process(&mut silence);
+                }
+            }
+            let mut out = noise.clone();
+            for frame in out.as_chunks_mut::<{ BLOCK * 2 }>().0 {
+                chain.process(frame);
+            }
+            energy_db(&out, |i| i >= RATE as usize)
+        };
+        let (rnn, deep) = (run(false), run(true));
+        assert!(deep < rnn - 3.0, "rnnoise={rnn:.1}dB deepfilternet={deep:.1}dB");
+    }
+
+    #[test]
+    fn deep_filter_covers_standard_mode_only_when_chosen() {
+        set_deep_filter(false);
+        let s = ChainSettings { noise_suppression: true, ..ChainSettings::OFF };
+        assert!(!s.deep && s.webrtc_ns_level().is_some());
+        set_deep_filter(true);
     }
 
     #[test]
