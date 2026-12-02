@@ -2,7 +2,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = env!("PHOENIX_COMMIT");
 
 pub fn version_line() -> String {
-    format!("Discord Phoenix {VERSION} ({COMMIT})")
+    match crate::updater::personal_build() {
+        Some(n) => format!("Discord Phoenix {VERSION} personal-{n} ({COMMIT})"),
+        None => format!("Discord Phoenix {VERSION} ({COMMIT})"),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
