@@ -346,12 +346,20 @@ impl PhoenixApp {
         .detach();
 
         if !crate::paths::is_sandboxed() {
+            crate::updater::remove_previous_executable();
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| {
                     let include_beta = this.prefs.local.beta_channel;
                     crate::updater::spawn_check(include_beta, cx);
                 });
+                // Personal builds also look again while running, every 6 hours.
+                while crate::updater::personal_build().is_some() {
+                    cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;
+                    if this.update(cx, |this, cx| crate::updater::spawn_check(this.prefs.local.beta_channel, cx)).is_err() {
+                        break;
+                    }
+                }
             })
             .detach();
             crate::local_update::spawn(cx);

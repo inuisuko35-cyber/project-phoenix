@@ -16,6 +16,93 @@ use sha2::{Digest, Sha256};
 pub const RELEASES_API_URL: &str = "https://api.github.com/repos/RoxasYTB/project-phoenix/releases";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/RoxasYTB/project-phoenix/releases";
 
+/// Personal builds update from the fork's own `personal-N` releases instead of the
+/// upstream ones, which would replace the customized client with a plain one.
+pub const PERSONAL_RELEASES_API_URL: &str = "https://api.github.com/repos/inuisuko35-cyber/project-phoenix/releases";
+const PERSONAL_TAG_PREFIX: &str = "personal-";
+const PERSONAL_EXE: &str = "discord-phoenix.exe";
+
+/// Build number baked in by the personal Windows workflow (`PHX_PERSONAL_BUILD`).
+pub fn personal_build() -> Option<u64> {
+    option_env!("PHX_PERSONAL_BUILD").and_then(|n| n.trim().parse().ok())
+}
+
+fn releases_api_url() -> &'static str {
+    if personal_build().is_some() { PERSONAL_RELEASES_API_URL } else { RELEASES_API_URL }
+}
+
+/// Newest `personal-N` release with N above `current` that carries the Windows exe.
+pub fn parse_personal_releases(json: &str, current: u64) -> Option<ReleaseInfo> {
+    let items = serde_json::from_str::<Value>(json).ok()?.as_array()?.clone();
+    let mut best: Option<(u64, ReleaseInfo)> = None;
+    for item in items {
+        if item.get("draft").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let tag = item.get("tag_name").and_then(Value::as_str).unwrap_or_default();
+        let Some(n) = tag.strip_prefix(PERSONAL_TAG_PREFIX).and_then(|n| n.parse::<u64>().ok()) else { continue };
+        if n <= current || best.as_ref().is_some_and(|(b, _)| n <= *b) {
+            continue;
+        }
+        let assets: Vec<ReleaseAsset> = item
+            .get("assets")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| {
+                        Some(ReleaseAsset {
+                            name: a.get("name")?.as_str()?.to_owned(),
+                            download_url: a.get("browser_download_url")?.as_str()?.to_owned(),
+                            size: a.get("size").and_then(Value::as_u64).unwrap_or(0),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(asset) = assets.iter().find(|a| a.name.eq_ignore_ascii_case(PERSONAL_EXE)).cloned() else { continue };
+        let info = ReleaseInfo {
+            tag: tag.to_owned(),
+            name: item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(tag).to_owned(),
+            body: item.get("body").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            html_url: item.get("html_url").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            prerelease: false,
+            published_at: item.get("published_at").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            asset: Some(asset),
+            sha256sums_url: find_sha256sums(&assets),
+        };
+        best = Some((n, info));
+    }
+    best.map(|(_, info)| info)
+}
+
+fn old_exe_path(exe: &Path) -> PathBuf {
+    let mut name = exe.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".old");
+    exe.with_file_name(name)
+}
+
+/// Puts `new` in place of the running executable. Windows refuses to overwrite a
+/// running exe but lets it be renamed, so the current one moves to `<name>.old`
+/// (removed on the next start) and the new one is copied to the original name.
+pub fn swap_executable(current: &Path, new: &Path) -> std::io::Result<()> {
+    let old = old_exe_path(current);
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(current, &old)?;
+    if let Err(e) = std::fs::copy(new, current) {
+        let _ = std::fs::remove_file(current);
+        let _ = std::fs::rename(&old, current);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Deletes the executable left behind by the last self-update.
+pub fn remove_previous_executable() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(old_exe_path(&exe));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreId {
     Num(u64),
@@ -408,7 +495,7 @@ pub fn check_now(include_beta: bool, on_change: Arc<dyn Fn() + Send + Sync>) {
         let res = rt.block_on(async move {
             let client = http_client()?;
             let resp = client
-                .get(RELEASES_API_URL)
+                .get(releases_api_url())
                 .header("Accept", "application/vnd.github+json")
                 .send()
                 .await
@@ -420,6 +507,18 @@ pub fn check_now(include_beta: bool, on_change: Arc<dyn Fn() + Send + Sync>) {
         });
         match res {
             Ok(body) => {
+                if let Some(current) = personal_build() {
+                    // Personal builds update themselves: download and swap right away,
+                    // the new version starts on the next launch or with Restart now.
+                    match parse_personal_releases(&body, current) {
+                        Some(info) => {
+                            set_status(UpdateStatus::Available(info.clone()), &*on_change);
+                            download_and_install(info, on_change);
+                        }
+                        None => set_status(UpdateStatus::UpToDate, &*on_change),
+                    }
+                    return;
+                }
                 let current = SemVer::current();
                 let platform = Platform::current();
                 match parse_releases_json(&body, &current, include_beta, platform) {
@@ -537,6 +636,18 @@ pub fn download_and_install(release: ReleaseInfo, on_change: Arc<dyn Fn() + Send
 
         match res {
             Ok(path) => {
+                if personal_build().is_some()
+                    && let Ok(exe) = std::env::current_exe()
+                {
+                    match swap_executable(&exe, &path) {
+                        Ok(()) => {
+                            let _ = std::fs::remove_file(&path);
+                            set_status(UpdateStatus::ReadyToRestart { release, path: exe }, &*on_change);
+                        }
+                        Err(e) => set_status(UpdateStatus::Error(format!("could not replace the executable: {e}")), &*on_change),
+                    }
+                    return;
+                }
                 if let Some(replaced) = try_atomic_replace_appimage(&path) {
                     set_status(UpdateStatus::ReadyToRestart { release, path: replaced }, &*on_change);
                 } else {
@@ -624,7 +735,7 @@ pub fn spawn_changelog(cx: &mut gpui::Context<crate::app::PhoenixApp>) {
     std::thread::spawn(move || {
         let res = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()).and_then(|rt| {
             rt.block_on(async {
-                let resp = http_client()?.get(RELEASES_API_URL).header("Accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?;
+                let resp = http_client()?.get(releases_api_url()).header("Accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?;
                 if !resp.status().is_success() {
                     return Err(format!("HTTP {}", resp.status().as_u16()));
                 }
@@ -758,5 +869,54 @@ mod tests {
 
         let newer = SemVer::parse("0.2.0").unwrap();
         assert!(parse_releases_json(json, &newer, true, Platform::LinuxAppImage).is_none());
+    }
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::*;
+
+    fn release(tag: &str, assets: &[&str]) -> Value {
+        serde_json::json!({
+            "tag_name": tag,
+            "draft": false,
+            "html_url": format!("https://example.invalid/{tag}"),
+            "assets": assets.iter().map(|n| serde_json::json!({"name": n, "browser_download_url": format!("https://example.invalid/{tag}/{n}"), "size": 10})).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn picks_the_newest_personal_release_with_an_exe() {
+        let json = serde_json::json!([
+            release("personal-7", &["discord-phoenix.exe", "SHA256SUMS.txt"]),
+            release("personal-12", &["discord-phoenix.exe", "SHA256SUMS.txt"]),
+            release("personal-15", &["discord-phoenix-windows.zip"]),
+            release("v0.2.0", &["discord-phoenix.exe"]),
+        ])
+        .to_string();
+        let r = parse_personal_releases(&json, 7).unwrap();
+        assert_eq!(r.tag, "personal-12");
+        assert_eq!(r.asset.unwrap().download_url, "https://example.invalid/personal-12/discord-phoenix.exe");
+        assert_eq!(r.sha256sums_url.as_deref(), Some("https://example.invalid/personal-12/SHA256SUMS.txt"));
+        assert!(parse_personal_releases(&json, 12).is_none(), "already on the newest");
+    }
+
+    #[test]
+    fn swap_keeps_the_old_exe_aside_and_restores_it_on_failure() {
+        let dir = std::env::temp_dir().join(format!("phx-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("discord-phoenix.exe");
+        let new = dir.join("download.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        std::fs::write(&new, b"new").unwrap();
+        swap_executable(&exe, &new).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(old_exe_path(&exe)).unwrap(), b"old");
+        // A missing download leaves the current exe where it was.
+        std::fs::write(&exe, b"current").unwrap();
+        assert!(swap_executable(&exe, &dir.join("missing.exe")).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"current");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

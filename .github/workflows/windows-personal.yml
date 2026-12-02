@@ -7,6 +7,9 @@ on:
     branches-ignore: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 env:
   CARGO_TERM_COLOR: always
   BIN: discord-phoenix
@@ -22,6 +25,9 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2.9.3
       - name: Build release binary
+        env:
+          # The app compares this with the newest personal-N release to update itself.
+          PHX_PERSONAL_BUILD: ${{ github.run_number }}
         run: cargo build --release --locked -p phoenix-app --bin "${{ env.BIN }}" --target x86_64-pc-windows-msvc
       # Phoenix decodes camera and Go Live video with ffmpeg, which Windows lacks.
       # Ship a static build next to the exe; Phoenix looks for it there first.
@@ -41,3 +47,22 @@ jobs:
           name: discord-phoenix-windows-${{ github.sha }}
           path: dist/
           retention-days: 30
+      # Releases are what the app checks for updates (artifacts need a login to download).
+      - name: Publish personal release
+        if: github.ref_name == 'ja-personal'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message || 'manual build' }}
+        run: |
+          cd dist
+          sha256sum discord-phoenix.exe ffmpeg.exe > SHA256SUMS.txt
+          7z a -tzip ../discord-phoenix-windows.zip discord-phoenix.exe ffmpeg.exe FFMPEG-LICENSE.txt > /dev/null
+          tag="personal-${{ github.run_number }}"
+          gh release create "$tag" discord-phoenix.exe SHA256SUMS.txt ../discord-phoenix-windows.zip \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "Personal build ${{ github.run_number }}" --notes "$NOTES"
+          # Keep the ten newest personal releases.
+          gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' \
+            | grep '^personal-' | sort -t- -k2 -n -r | tail -n +11 \
+            | xargs -r -I{} gh release delete {} --repo "${{ github.repository }}" --yes --cleanup-tag
