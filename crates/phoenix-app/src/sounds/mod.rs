@@ -253,7 +253,11 @@ pub fn on_message(prefs: &crate::notifications::NotifyPrefs, cache: &phoenix_api
     let notify = crate::notifications::should_notify(prefs, &f);
     let allow_any = !prefs.allow_no_messages(f.guild, f.channel, f.parent);
     let c = message_ctx();
-    for s in message_sounds(&c, &f, m.flags, f.blocked, notify, allow_any) {
+    let sounds = message_sounds(&c, &f, m.flags, f.blocked, notify, allow_any);
+    if sounds.contains(&"message1") {
+        crate::notifications::record_sound(cache, m);
+    }
+    for s in sounds {
         play(s, VOLUME);
     }
 }

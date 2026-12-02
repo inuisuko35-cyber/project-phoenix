@@ -342,6 +342,7 @@ impl PhoenixApp {
             }
             InboxTab::Saved => ParityRequest::SavedMessages,
             InboxTab::Reminders => return self.load_reminders_tab(cx),
+            InboxTab::History => return,
             InboxTab::Scheduled => ParityRequest::ScheduledMessages,
             InboxTab::Unreads => return self.load_unreads(cx),
         };
@@ -1138,6 +1139,12 @@ fn inbox(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> Option<AnyElement> {
                 cx.notify();
             })))
         }
+        InboxTab::History if !crate::notifications::history::entries().is_empty() => {
+            controls = controls.child(sm_text_button("inbox-history-clear", crate::t!("phx.nh.clear"), false).on_click(cx.listener(|_, _, _, cx| {
+                crate::notifications::history::clear();
+                cx.notify();
+            })))
+        }
         _ => {}
     }
     controls = controls.child(
@@ -1278,6 +1285,7 @@ fn inbox(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> Option<AnyElement> {
                 scheduled_demo(),
             ));
         }
+        InboxTab::History => list = history_list(list, cx),
         InboxTab::Unreads => {
             let shown: Vec<&crate::commands::state::UnreadCard> = i.unreads.iter().filter(|c| !app.inbox_hides(c.entry.channel)).collect();
             if shown.is_empty() {
@@ -2449,4 +2457,66 @@ mod tests {
         assert_eq!(facepile_more(3, 7).as_deref(), Some("+4"));
         assert_eq!(facepile_more(3, 50).as_deref(), Some("50+"));
     }
+}
+
+/// Personal build: the notifications Phoenix showed or rang, newest first. A row opens
+/// the message (or channel, event, request) it came from.
+fn history_list(list: gpui::Stateful<gpui::Div>, cx: &mut Context<PhoenixApp>) -> gpui::Stateful<gpui::Div> {
+    let entries = crate::notifications::history::entries();
+    if entries.is_empty() {
+        return list.child(
+            div()
+                .p(z(32.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(z(8.))
+                .child(named("inbox", 40., tk(idx::ICON_MUTED)))
+                .child(div().text_size(z(16.)).font_weight(FontWeight::SEMIBOLD).text_color(tk(idx::TEXT_STRONG)).child(crate::t!("phx.nh.empty_title")))
+                .child(div().text_size(z(14.)).text_center().text_color(tk(idx::TEXT_SUBTLE)).child(crate::t!("phx.nh.empty_body"))),
+        );
+    }
+    let mut list = list.pt(z(8.)).pl(z(8.)).pr(z(16.)).pb(z(8.));
+    let mut prev_day = None;
+    for (ix, e) in entries.into_iter().enumerate() {
+        let local = chrono::DateTime::from_timestamp(e.at, 0).map(|t| t.with_timezone(&chrono::Local));
+        let day = local.map(|t| t.date_naive());
+        if day != prev_day
+            && let Some(t) = local
+        {
+            list = list.child(day_divider(t.format("%Y/%m/%d").to_string().into()).flex_none().mx(z(8.)).mt(z(if prev_day.is_none() { 4. } else { 16. })).mb(z(8.)));
+            prev_day = day;
+        }
+        let time = local.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        let target = e.target;
+        list = list.child(
+            div()
+                .id(("inbox-history", ix))
+                .flex_none()
+                .flex()
+                .gap(z(12.))
+                .px(z(8.))
+                .py(z(8.))
+                .rounded(z(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(tk(idx::BACKGROUND_MOD_SUBTLE)))
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    a.parity.inbox.open = false;
+                    crate::notifications::open_target(a, target, cx);
+                    cx.notify();
+                }))
+                .child(div().w(z(40.)).flex_none().pt(z(2.)).text_size(z(12.)).text_color(tk(idx::TEXT_MUTED)).child(time))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(z(2.))
+                        .child(div().text_size(z(14.)).font_weight(FontWeight::SEMIBOLD).text_color(tk(idx::TEXT_STRONG)).truncate().child(e.title))
+                        .child(div().text_size(z(14.)).line_height(z(18.)).text_color(tk(idx::TEXT_DEFAULT)).line_clamp(2).child(e.body)),
+                ),
+        );
+    }
+    list
 }

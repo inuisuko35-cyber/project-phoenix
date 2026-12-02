@@ -10,6 +10,7 @@ use phoenix_api::{Cache, models as api};
 use serde_json::Value;
 
 pub mod content;
+pub mod history;
 #[cfg(target_os = "linux")]
 pub mod dbus;
 pub mod reminders;
@@ -266,7 +267,20 @@ pub fn on_message(prefs: &NotifyPrefs, cache: &Cache, me: api::Snowflake, m: &ap
         return;
     }
     if let Some(t) = build(cache, m) {
+        if LIVE.load(Ordering::Relaxed) {
+            history::record(&t.title, &t.body, Target::Message(t.tag, m.id.0), Some(m.id.0));
+        }
         show(t);
+    }
+}
+
+/// Logs a message whose sound played, for the notification history.
+pub fn record_sound(cache: &Cache, m: &api::Message) {
+    if !LIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(t) = build(cache, m) {
+        history::record(&t.title, &t.body, Target::Message(t.tag, m.id.0), Some(m.id.0));
     }
 }
 
@@ -573,6 +587,10 @@ pub fn sync_focus(focused: bool, selected: Option<u64>) {
 pub fn show(t: Toast) {
     if !LIVE.load(Ordering::Relaxed) {
         return;
+    }
+    // Message toasts are logged by `on_message` with their message id; this covers the rest.
+    if !matches!(t.target, Target::Channel(_)) || !history::entries().first().is_some_and(|e| e.title == t.title && e.body == t.body) {
+        history::record(&t.title, &t.body, t.target, None);
     }
     #[cfg(target_os = "linux")]
     let _ = dbus::send(dbus::Cmd::Show(t));

@@ -67,12 +67,13 @@ pub fn sm_text_button(id: impl Into<gpui::ElementId>, label: SharedString, prima
         .child(label)
 }
 
-pub const TABS: [(InboxTab, &str, &str); 5] = [
+pub const TABS: [(InboxTab, &str, &str); 6] = [
     (InboxTab::Unreads, "inbox-tab-unreads", "inbox.tab_unreads"),
     (InboxTab::Mentions, "inbox-tab-mentions", "inbox.tab_mentions"),
     (InboxTab::Saved, "inbox-tab-saved", "inbox.tab_saved"),
     (InboxTab::Reminders, "inbox-tab-reminders", "inbox.tab_reminders"),
     (InboxTab::Scheduled, "inbox-tab-scheduled", "inbox.tab_scheduled"),
+    (InboxTab::History, "inbox-tab-history", "inbox.tab_history"),
 ];
 
 pub fn tab_bar<H: AppHost>(sel: InboxTab, on_tab: OnTab<H>, cx: &mut Context<H>) -> AnyElement {

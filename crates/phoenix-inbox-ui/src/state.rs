@@ -6,4 +6,6 @@ pub enum InboxTab {
     Saved,
     Reminders,
     Scheduled,
+    /// Personal build: notifications Phoenix showed or rang.
+    History,
 }
