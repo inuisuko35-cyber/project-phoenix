@@ -129,6 +129,55 @@ fn cached_js_map() -> HashMap<String, PathBuf> {
 }
 
 fn chunk_files_for(locale: &str) -> Vec<String> {
+    let from_cache = chunk_files_from_cache(locale);
+    if !from_cache.is_empty() {
+        return from_cache;
+    }
+    // No usable official client cache (not installed, or a cache format this reader does
+    // not parse, as on Windows): read the loader from the web client's own bundle.
+    chunk_files_from_web(locale)
+}
+
+/// `web.<hash>.js` bundles the web client's page loads, in page order.
+pub fn web_bundles_in_html(html: &str) -> Vec<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r#"/assets/(web\.[0-9a-f]+\.js)"#).expect("valid regex"));
+    let mut out: Vec<String> = Vec::new();
+    for cap in re.captures_iter(html) {
+        let name = cap[1].to_owned();
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn chunk_files_from_web(locale: &str) -> Vec<String> {
+    let Some(html) = download_text("https://discord.com/app") else { return Vec::new() };
+    for bundle in web_bundles_in_html(&html).into_iter().take(4) {
+        if let Some(js) = download_js(&bundle) {
+            let files = parse_loader_chunks(&js, locale);
+            if !files.is_empty() {
+                return files;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn download_text(url: &str) -> Option<String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    rt.block_on(async {
+        let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().ok()?;
+        let r = client.get(url).header(reqwest::header::USER_AGENT, "Mozilla/5.0").send().await.ok()?;
+        if !r.status().is_success() {
+            return None;
+        }
+        r.text().await.ok()
+    })
+}
+
+fn chunk_files_from_cache(locale: &str) -> Vec<String> {
     for cache in phoenix_base::discord_cache::discord_caches() {
         for (_, entry) in phoenix_base::discord_cache::js_entries(&cache)
             .into_iter()
@@ -323,5 +372,17 @@ mod tests {
         let bundle = r#"123:"0123456789abcdef",456:"fedcba9876543210";const {createLoader:a}=n(1),b=a({"de":()=>n.e(123),"pt-BR":()=>n.e(456)},"en-US")"#;
         assert_eq!(parse_loader_chunks(bundle, "de"), vec!["0123456789abcdef.js"]);
         assert_eq!(parse_loader_chunks(bundle, "pt-BR"), vec!["fedcba9876543210.js"]);
+    }
+}
+
+#[cfg(test)]
+mod web_bundle_tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_web_bundles_in_the_app_page() {
+        let html = r#"<script src="/assets/sentry.1a2b.js"></script><script defer src="/assets/web.0123456789abcdef.js"></script><link href="/assets/web.fedcba9876543210.js"><script src="/assets/web.0123456789abcdef.js"></script>"#;
+        assert_eq!(web_bundles_in_html(html), ["web.0123456789abcdef.js", "web.fedcba9876543210.js"]);
+        assert!(web_bundles_in_html("<html></html>").is_empty());
     }
 }
