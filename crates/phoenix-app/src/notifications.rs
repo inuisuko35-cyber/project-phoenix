@@ -70,7 +70,20 @@ pub fn should_notify(p: &NotifyPrefs, f: &MessageFacts) -> bool {
     let Some(g) = f.guild else {
         return true;
     };
-    if p.resolved_level(f.guild, f.channel, f.parent) == Level::All {
+    // Same rules as the desktop notification (`show_message`): a thread follows its own
+    // level, and the text chat of a voice channel only counts when you are in that call,
+    // otherwise the message sound played for every message of every voice chat.
+    if let Some(t) = f.thread {
+        if t.muted {
+            return false;
+        }
+        return match thread_level(p, f, t) {
+            Level::Nothing => false,
+            Level::All => true,
+            _ => f.mentions_me || f.mentions_everyone || f.mentions_my_role,
+        };
+    }
+    if p.resolved_level(f.guild, f.channel, f.parent) == Level::All && (!f.voice_text || f.in_voice) {
         return true;
     }
     let gp = p.guild(Some(g));
@@ -789,9 +802,15 @@ mod tests {
         assert!(!show_message(&p, &v, &c), "voice chat only while connected");
         assert!(show_message(&p, &MessageFacts { in_voice: true, ..v }, &c));
         assert!(show_message(&p, &MessageFacts { mentions_me: true, ..v }, &c));
+        // The message sound follows the same rules (it used to ping for every voice chat).
+        assert!(!should_notify(&p, &v), "no sound for a voice chat you are not in");
+        assert!(should_notify(&p, &MessageFacts { in_voice: true, ..v }));
+        assert!(should_notify(&p, &MessageFacts { mentions_me: true, ..v }));
         let t = |flags: Option<u64>, parent: u64| MessageFacts { thread: Some(ThreadFacts { joined_flags: flags, muted: false }), parent: Some(parent), ..f(Some(1), 99) };
         assert!(!show_message(&p, &t(None, 20), &c), "not joined");
         assert!(show_message(&p, &t(Some(0), 20), &c), "inherits all messages");
+        assert!(!should_notify(&p, &t(None, 20)), "no sound for a thread you have not joined");
+        assert!(should_notify(&p, &t(Some(0), 20)));
         assert!(!show_message(&p, &t(Some(0), 30), &c), "parent set to mentions");
         assert!(show_message(&p, &MessageFacts { mentions_me: true, ..t(Some(0), 30) }, &c));
         assert!(show_message(&p, &t(Some(TH_ALL), 30), &c));
