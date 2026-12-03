@@ -656,6 +656,14 @@ impl PhoenixApp {
         .detach();
     }
 
+    /// After the file picker closes, put the keyboard back in the composer so the next
+    /// Enter sends the message instead of re-pressing the attach button.
+    pub(crate) fn take_composer_refocus(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if REFOCUS_COMPOSER.with(|f| f.replace(false)) {
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+
     pub fn prompt_attach(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -665,9 +673,19 @@ impl PhoenixApp {
         });
         cx.spawn(async move |this, cx| match rx.await {
             Ok(Ok(Some(paths))) => {
-                let _ = this.update(cx, |this, cx| this.add_paths(paths, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.chat.attach_menu = false;
+                    this.add_paths(paths, cx);
+                    REFOCUS_COMPOSER.with(|f| f.set(true));
+                    cx.notify();
+                });
             }
-            Ok(Ok(None)) | Err(_) => {}
+            Ok(Ok(None)) | Err(_) => {
+                let _ = this.update(cx, |_, cx| {
+                    REFOCUS_COMPOSER.with(|f| f.set(true));
+                    cx.notify();
+                });
+            }
             Ok(Err(e)) => {
                 tracing::warn!("file chooser failed: {e:#}");
                 let _ = this.update(cx, |this, cx| {
@@ -1262,4 +1280,8 @@ mod tests {
         assert_eq!(m.reactions.len(), 1);
         assert_eq!(m.reactions[0].count, 3);
     }
+}
+
+thread_local! {
+    static REFOCUS_COMPOSER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

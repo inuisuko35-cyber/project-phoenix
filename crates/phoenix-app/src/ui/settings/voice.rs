@@ -836,6 +836,7 @@ pub fn top_rows(q: &str) -> [bool; 3] {
 static LOWER: &[B] = &[
     B::Custom("sp.vo.profile", profile_row),
     B::Select(super::NS_MODE, "phx.ns_boost", "phx.ns_mode_d", &["phx.ns_mode_deep", "phx.ns_boost_0", "phx.ns_boost_1", "phx.ns_boost_2"], super::pages::Pick::Pref(0)),
+    B::Switch(crate::ui::call_mini::AUTO, "phx.mini.auto", "phx.mini.auto_d", Bind::Pref(false)),
     B::Custom("sp.vo.ptt", ptt_row),
     B::Expand(
         "vo-adv",

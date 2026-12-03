@@ -3,6 +3,8 @@ use super::*;
 impl PhoenixApp {
     pub(super) fn frame_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_draft(window, cx);
+        ui::call_mini::sync(self, cx);
+        self.take_composer_refocus(window, cx);
         let full = ui::region::begin_frame();
         crate::media::lru::next_frame(self.sel.channel.map_or(0, |c| c.0), full);
         if full {

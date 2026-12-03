@@ -567,6 +567,28 @@ pub fn ptt_toggled(on: bool) -> crate::voice::prefs::InputMode {
     if on { InputMode::VoiceActivity } else { InputMode::PushToTalk }
 }
 
+fn mini_button(cx: &mut Context<PhoenixApp>) -> impl IntoElement {
+    let hk = crate::ui::states::key("voice-mini");
+    let open = crate::ui::call_mini::is_open();
+    let fg = t(idx::CONTROL_SECONDARY_TEXT_DEFAULT);
+    crate::ui::states::track(div().id("voice-mini"), hk)
+        .flex_1()
+        .min_w_0()
+        .h(z(32.))
+        .rounded(z(8.))
+        .border_1()
+        .border_color(c(Palette::BORDER_MUTED))
+        .bg(if open { t(idx::CONTROL_SECONDARY_BACKGROUND_HOVER) } else { t(idx::CONTROL_SECONDARY_BACKGROUND_DEFAULT) })
+        .hover(|s| s.bg(t(idx::CONTROL_SECONDARY_BACKGROUND_HOVER)))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(gpui::svg().path(phoenix_theme::icons::path("link-external")).size(z(18.)).flex_none().text_color(fg))
+        .tip(crate::t!("phx.mini.open"))
+        .on_click(cx.listener(|a, _, _, cx| crate::ui::call_mini::toggle(a, cx)))
+}
+
 fn action_button(id: &'static str, path: &'static str, label: SharedString, cx: &mut Context<PhoenixApp>) -> impl IntoElement {
     let hk = crate::ui::states::key(id);
     let fg = t(idx::CONTROL_SECONDARY_TEXT_DEFAULT);
@@ -932,7 +954,8 @@ pub fn voice_panel(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) -> impl IntoE
                 .child(camera_button(app, cx))
                 .child(screen_button(app, cx))
                 .child(action_button("voice-activity", ACTIVITY, crate::t!("voice.start_activity"), cx))
-                .child(crate::ui::pickers::soundboard::panel_button(app, cx)),
+                .child(crate::ui::pickers::soundboard::panel_button(app, cx))
+                .child(mini_button(cx)),
         )
         .when(!states.is_empty(), |d| d.child(div().flex().flex_col().children(states)))
 }
