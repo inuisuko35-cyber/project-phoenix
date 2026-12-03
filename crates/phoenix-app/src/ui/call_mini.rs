@@ -6,6 +6,7 @@
 use std::cell::Cell;
 
 use gpui::{
+    InteractiveElement,
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FontWeight, MouseButton, ParentElement, Styled, Subscription, Window, WindowBounds,
     WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
@@ -21,8 +22,15 @@ use crate::{
 pub const AUTO: &str = "phx-call-mini-auto";
 const POS_X: &str = "phx-call-mini-x";
 const POS_Y: &str = "phx-call-mini-y";
+/// Compact mode: only the faces of whoever is speaking right now. Local only.
+const COMPACT: &str = "phx-call-mini-compact";
 const W: f32 = 260.;
 const H: f32 = 230.;
+const COMPACT_H: f32 = 44.;
+const FACE: f32 = 30.;
+const GAP: f32 = 4.;
+const PAD: f32 = 7.;
+const MAX_FACES: usize = 8;
 
 thread_local! {
     static HANDLE: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
@@ -103,7 +111,7 @@ fn open(app: Entity<PhoenixApp>, cx: &mut App) {
     if is_open() || !in_call(app.read(cx)) {
         return;
     }
-    let panel = size(px(W), px(H));
+    let panel = wanted_size(app.read(cx).prefs.local.flag(COMPACT, false), 0);
     let saved = {
         let ui = &app.read(cx).prefs.local.ui;
         ui.get(POS_X).zip(ui.get(POS_Y)).map(|(&x, &y)| (decode(x), decode(y)))
@@ -186,6 +194,47 @@ fn round_button(id: &'static str, glyph: Icon, active: bool, danger: bool) -> gp
         .child(icon(glyph, 18., fg))
 }
 
+/// Drag handle that works on every platform: Windows moves through the caption hit test,
+/// the others through an explicit window move.
+fn drag<E: InteractiveElement + Styled>(el: E) -> E {
+    el.window_control_area(gpui::WindowControlArea::Drag).on_mouse_down(MouseButton::Left, |_, window, _| {
+        if !cfg!(windows) {
+            window.start_window_move();
+        }
+    })
+}
+
+fn small_button(id: &'static str, glyph: impl IntoElement) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(tok(idx::BACKGROUND_MOD_NORMAL))))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(glyph)
+}
+
+/// Size of the compact pill for `n` speaking faces (an idle pill still shows one slot).
+fn compact_size(n: usize) -> gpui::Size<gpui::Pixels> {
+    let faces = n.clamp(1, MAX_FACES) as f32;
+    size(px(PAD * 2. + faces * FACE + (faces - 1.) * GAP + GAP + 22.), px(COMPACT_H))
+}
+
+fn set_compact(this: &Mini, on: bool, cx: &mut App) {
+    this.app.update(cx, |a, cx| crate::ui::settings::update_local(a, |p| {
+        p.ui.insert(COMPACT.into(), u64::from(on));
+    }, cx));
+}
+
+fn wanted_size(compact: bool, speaking: usize) -> gpui::Size<gpui::Pixels> {
+    if compact { compact_size(speaking) } else { size(px(W), px(H)) }
+}
+
 impl gpui::Render for Mini {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let origin = window.bounds().origin;
@@ -194,17 +243,69 @@ impl gpui::Render for Mini {
         if !in_call(app) {
             HANDLE.with(Cell::take);
             window.remove_window();
-            return div();
+            return div().into_any_element();
         }
+        let compact = app.prefs.local.flag(COMPACT, false);
         let ch = app.vc.voice_channel.and_then(|v| app.channels.get(&v));
-        let guild = ch.and_then(|c| c.guild).and_then(|g| app.guilds.iter().find(|x| x.id == g)).map(|g| g.name.clone()).unwrap_or_default();
-        let name: gpui::SharedString = ch.map(|c| crate::ui::dm_profile_panel::channel_name(app, c).to_string()).unwrap_or_default().into();
         let mut people = ch.map(|c| c.voice_users.clone()).unwrap_or_default();
         if !people.contains(&app.me.id) {
             people.push(app.me.id);
         }
         people.sort_by_cached_key(|id| (!app.voice.is_speaking(*id), crate::ui::sidebar::voice_user_name(app, *id).to_lowercase()));
         people.dedup();
+        let speakers: Vec<_> = people.iter().copied().filter(|id| app.voice.is_speaking(*id)).take(MAX_FACES).collect();
+        let want = wanted_size(compact, speakers.len());
+        if window.bounds().size != want {
+            window.resize(want);
+        }
+        let (muted, deafened) = (app.vc.mic_muted, app.vc.deafened);
+        if compact {
+            let faces = div().flex().items_center().gap(px(GAP)).children(speakers.iter().map(|&id| {
+                crate::ui::voice_panel::speaking_ring(
+                    crate::ui::voice_panel::speaking_avatar(app.users.get(&id), FACE, None, crate::ui::voice_panel::speaking_plays(true)),
+                    FACE,
+                    true,
+                )
+            }));
+            let idle = speakers.is_empty();
+            let pill = drag(div().id("mini-pill").flex_1().h_full().flex().items_center().cursor_move())
+                .when(idle, |d| {
+                    d.child(
+                        div()
+                            .size(px(FACE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(c(tok(idx::BACKGROUND_MOD_NORMAL)))
+                            .child(if muted || deafened {
+                                icon(if deafened { Icon::HeadphonesOff } else { Icon::MicOff }, 16., gpui::rgb(0xda373c).into())
+                            } else {
+                                icon(Icon::Speaker, 16., c(tok(idx::TEXT_MUTED)))
+                            }),
+                    )
+                })
+                .when(!idle, |d| d.child(faces));
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(px(GAP))
+                .px(px(PAD))
+                .bg(c(tok(idx::BACKGROUND_BASE_LOWER)))
+                .border_1()
+                .border_color(c(tok(idx::BORDER_SUBTLE)))
+                .rounded(px(COMPACT_H / 2.))
+                .child(pill)
+                .child(
+                    small_button("mini-expand", gpui::svg().path(phoenix_theme::icons::path("maximize")).size(px(14.)).text_color(c(tok(idx::TEXT_MUTED))))
+                        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(crate::t!("phx.mini.expand")).build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| set_compact(this, false, cx))),
+                )
+                .into_any_element();
+        }
+        let guild = ch.and_then(|c| c.guild).and_then(|g| app.guilds.iter().find(|x| x.id == g)).map(|g| g.name.clone()).unwrap_or_default();
+        let name: gpui::SharedString = ch.map(|c| crate::ui::dm_profile_panel::channel_name(app, c).to_string()).unwrap_or_default().into();
         let rows: Vec<_> = people
             .iter()
             .map(|&id| {
@@ -218,18 +319,8 @@ impl gpui::Render for Mini {
                 (crate::ui::sidebar::voice_user_name(app, id), avatar, flags.self_mute || flags.server_mute, flags.self_deaf || flags.server_deaf, speaking)
             })
             .collect();
-        let (muted, deafened) = (app.vc.mic_muted, app.vc.deafened);
         let count = people.len();
-        let header = div()
-            .id("mini-header")
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .pt(px(10.))
-            .pb(px(6.))
-            .cursor_move()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+        let title = drag(div().id("mini-title").flex_1().min_w_0().flex().items_center().gap(px(8.)).cursor_move())
             .child(icon(Icon::Speaker, 16., c(tok(idx::STATUS_POSITIVE))))
             .child(
                 div()
@@ -240,20 +331,26 @@ impl gpui::Render for Mini {
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c(tok(idx::TEXT_STRONG))).whitespace_nowrap().text_ellipsis().overflow_hidden().child(name))
                     .when(!guild.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(c(tok(idx::TEXT_MUTED))).whitespace_nowrap().text_ellipsis().overflow_hidden().child(guild))),
             )
-            .child(div().flex_none().text_size(px(11.)).text_color(c(tok(idx::TEXT_MUTED))).child(format!("{count}")))
+            .child(div().flex_none().text_size(px(11.)).text_color(c(tok(idx::TEXT_MUTED))).child(format!("{count}")));
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .pt(px(8.))
+            .pb(px(6.))
+            .child(title)
             .child(
-                div()
-                    .id("mini-close")
-                    .flex_none()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        HANDLE.with(Cell::take);
-                        save_position(&this.app, cx);
-                        window.remove_window();
-                    }))
-                    .child(icon(Icon::Close, 16., c(tok(idx::TEXT_MUTED)))),
-            );
+                small_button("mini-compact", icon(Icon::Chevron, 16., c(tok(idx::TEXT_MUTED))))
+                    .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(crate::t!("phx.mini.compact")).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| set_compact(this, true, cx))),
+            )
+            .child(small_button("mini-close", icon(Icon::Close, 16., c(tok(idx::TEXT_MUTED)))).on_click(cx.listener(|this, _, window, cx| {
+                HANDLE.with(Cell::take);
+                save_position(&this.app, cx);
+                window.remove_window();
+            })));
         let list = div().id("mini-people").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).children(rows.into_iter().map(|(name, avatar, m, d, speaking)| {
             div()
                 .flex()
@@ -269,7 +366,9 @@ impl gpui::Render for Mini {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(13.))
-                        .whitespace_nowrap().text_ellipsis().overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .overflow_hidden()
                         .text_color(if speaking { c(tok(idx::TEXT_STRONG)) } else { c(tok(idx::TEXT_DEFAULT)) })
                         .child(name),
                 )
@@ -316,6 +415,7 @@ impl gpui::Render for Mini {
             .child(header)
             .child(list)
             .child(controls)
+            .into_any_element()
     }
 }
 
@@ -333,5 +433,14 @@ mod tests {
     #[test]
     fn size_fits_a_few_people() {
         const { assert!(H >= 200. && W >= 240.) };
+    }
+
+    #[test]
+    fn compact_pill_grows_with_speakers_and_stays_small() {
+        let idle = compact_size(0);
+        assert_eq!(idle, compact_size(1));
+        assert!(compact_size(3).width > idle.width);
+        assert_eq!(compact_size(50), compact_size(MAX_FACES));
+        assert!(f32::from(idle.width) < 90. && f32::from(idle.height) < 50.);
     }
 }
