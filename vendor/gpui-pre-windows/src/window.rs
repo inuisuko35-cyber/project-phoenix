@@ -574,6 +574,17 @@ impl WindowsWindow {
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
+        if params.kind == WindowKind::PopUp {
+            // Phoenix: pop-ups (overlays, the call mini window) draw their own shape, so
+            // drop Windows 11's rounded corners and 1px frame that would show around a
+            // transparent window.
+            unsafe {
+                let corner: u32 = 1; // DWMWCP_DONOTROUND
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as _, 4).ok();
+                let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &none as *const _ as _, 4).ok();
+            }
+        }
         this.state.border_offset.update(hwnd)?;
         let placement =
             retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;

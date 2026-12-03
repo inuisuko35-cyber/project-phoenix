@@ -18,7 +18,7 @@ use crate::{
     ui::icon,
 };
 
-/// Open the mini window by itself when joining a call. Local only.
+/// Open the mini window by itself when joining a call (on unless turned off). Local only.
 pub const AUTO: &str = "phx-call-mini-auto";
 const POS_X: &str = "phx-call-mini-x";
 const POS_Y: &str = "phx-call-mini-y";
@@ -71,7 +71,7 @@ pub fn sync(app: &PhoenixApp, cx: &mut Context<PhoenixApp>) {
     }
     if AUTO_FOR.with(Cell::get) != channel {
         AUTO_FOR.with(|a| a.set(channel));
-        if app.prefs.local.flag(AUTO, false) && !is_open() {
+        if app.prefs.local.flag(AUTO, true) && !is_open() {
             let e = cx.entity();
             cx.defer(move |cx| open(e, cx));
         }
@@ -130,6 +130,7 @@ fn open(app: Entity<PhoenixApp>, cx: &mut App) {
         titlebar: None,
         focus: false,
         kind: WindowKind::PopUp,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
         is_resizable: false,
         is_minimizable: false,
         ..Default::default()
