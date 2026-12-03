@@ -1206,18 +1206,51 @@ fn camera_preview(_: &PhoenixApp, cx: &mut Cx) -> AnyElement {
 }
 
 #[cfg(windows)]
-pub(crate) fn cameras() -> Vec<String> {
+fn list_cameras() -> Vec<String> {
     phoenix_voice::media::camera::windows_cameras()
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn cameras() -> Vec<String> {
+fn list_cameras() -> Vec<String> {
     phoenix_voice::media::camera::v4l2_cameras(std::path::Path::new(phoenix_voice::media::camera::V4L2_SYSFS))
 }
 
 #[cfg(all(not(windows), not(target_os = "linux")))]
-pub(crate) fn cameras() -> Vec<String> {
+fn list_cameras() -> Vec<String> {
     Vec::new()
+}
+
+/// How long a camera list stays fresh. On Windows listing runs `ffmpeg -list_devices`,
+/// which takes a few hundred ms, so it must never run per frame or on the UI thread.
+const CAMERA_TTL: Duration = Duration::from_secs(5);
+
+struct CameraCache {
+    list: Vec<String>,
+    at: Option<std::time::Instant>,
+    busy: bool,
+}
+
+static CAMERAS: parking_lot::Mutex<CameraCache> = parking_lot::Mutex::new(CameraCache { list: Vec::new(), at: None, busy: false });
+
+/// Cached camera names; refreshes in the background when stale. The first call returns
+/// an empty list and the page shows the real one once the listing finishes.
+pub(crate) fn cameras() -> Vec<String> {
+    let mut c = CAMERAS.lock();
+    let stale = c.at.is_none_or(|t| t.elapsed() >= CAMERA_TTL);
+    if stale && !c.busy {
+        c.busy = true;
+        let spawned = std::thread::Builder::new().name("camera-list".into()).spawn(|| {
+            let list = list_cameras();
+            let mut c = CAMERAS.lock();
+            c.list = list;
+            c.at = Some(std::time::Instant::now());
+            c.busy = false;
+        });
+        if spawned.is_err() {
+            c.busy = false;
+        }
+    }
+    c.list.clone()
 }
 
 fn camera_select(app: &PhoenixApp, cx: &mut Cx) -> AnyElement {
@@ -1415,6 +1448,15 @@ mod search_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_list_is_cached_not_listed_every_frame() {
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            let _ = super::cameras();
+        }
+        assert!(start.elapsed() < std::time::Duration::from_millis(200), "cameras() must not block: {:?}", start.elapsed());
+    }
 
     #[test]
     fn noise_select_maps_to_the_effective_processing() {
