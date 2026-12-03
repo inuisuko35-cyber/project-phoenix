@@ -147,6 +147,16 @@ fn open(app: Entity<PhoenixApp>, cx: &mut App) {
     main.update(cx, |_, cx| cx.notify());
 }
 
+/// Brings the main Phoenix window to the front (same as the tray's Open, which is Linux-only).
+fn show_main(cx: &mut App) {
+    let mini = HANDLE.with(Cell::get).map(|h| h.window_id());
+    for w in cx.windows() {
+        if Some(w.window_id()) != mini {
+            let _ = w.update(cx, |_, window, _| window.activate_window());
+        }
+    }
+}
+
 struct Mini {
     app: Entity<PhoenixApp>,
     _refresh: Subscription,
@@ -290,7 +300,7 @@ impl gpui::Render for Mini {
                     })
                 },
             )))
-            .child(round_button("mini-show", Icon::Chevron, false, false).on_click(cx.listener(|_, _, _, cx| crate::tray::activate(cx))))
+            .child(round_button("mini-show", Icon::Chevron, false, false).on_click(cx.listener(|_, _, _, cx| show_main(cx))))
             .child(round_button("mini-hangup", Icon::PhoneHangup, false, true).on_click(cx.listener(|this, _, _, cx| {
                 this.app.update(cx, |a, cx| a.join_voice(None, cx))
             })));
