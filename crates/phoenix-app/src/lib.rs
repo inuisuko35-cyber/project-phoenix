@@ -68,6 +68,7 @@ pub mod sounds;
 pub mod spell;
 pub mod splash;
 pub mod streamer;
+pub mod taskbar_badge;
 pub mod theme;
 pub use phoenix_model::thread_recent;
 pub mod tts;
@@ -180,6 +181,7 @@ pub fn open_main_window(backend: Arc<dyn backend::Backend>, cx: &mut App) -> Opt
         window.set_window_title("Discord Phoenix");
         let view = cx.new(|cx| app::PhoenixApp::new(backend, window, cx));
         tray::set_target(cx, view.downgrade());
+        taskbar_badge::watch(window, view.downgrade(), cx);
         deeplink::set_target(view.downgrade(), cx);
         streamer::watch(view.downgrade(), cx);
         ui::device_suggest::watch(view.downgrade(), cx);
