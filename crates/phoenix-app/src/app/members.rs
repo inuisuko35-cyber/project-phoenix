@@ -5,6 +5,34 @@ impl PhoenixApp {
         self.join_voice_with_sound(ch, true, cx);
     }
 
+    /// Personal build: start (or join) a DM / group DM call and ring the others.
+    /// Joining comes first so the call exists; the ring is retried briefly while the
+    /// voice server sets it up.
+    pub fn start_dm_call(&mut self, channel: Id, cx: &mut Context<Self>) {
+        let already = self.vc.voice_channel == Some(channel);
+        if !already {
+            self.join_voice(Some(channel), cx);
+        }
+        crate::ui::call_view::show(channel);
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            if !already {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+            }
+            for attempt in 0..RING_ATTEMPTS {
+                if backend.ring_call(channel).await.is_ok() {
+                    return;
+                }
+                if attempt + 1 < RING_ATTEMPTS {
+                    cx.background_executor().timer(std::time::Duration::from_millis(1000)).await;
+                }
+            }
+            let _ = this.update(cx, |a, cx| a.parity_toast(crate::t!("phx.call.ring_failed"), cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn join_voice_without_sound(&mut self, ch: Id, cx: &mut Context<Self>) {
         self.join_voice_with_sound(Some(ch), false, cx);
     }
@@ -262,3 +290,5 @@ impl PhoenixApp {
             .unwrap_or(Presence::Offline)
     }
 }
+
+const RING_ATTEMPTS: usize = 4;

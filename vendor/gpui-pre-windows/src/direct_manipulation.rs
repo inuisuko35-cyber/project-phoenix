@@ -26,6 +26,9 @@ pub(crate) struct DirectManipulationHandler {
     window: HWND,
     scale_factor: Rc<Cell<f32>>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+    /// Phoenix: screen point where the current touchscreen contact began. Touch does
+    /// not reliably move the cursor, so gestures from a finger report this position.
+    touch_origin: Rc<Cell<Option<POINT>>>,
 }
 
 impl DirectManipulationHandler {
@@ -65,12 +68,14 @@ impl DirectManipulationHandler {
 
             let scale_factor = Rc::new(Cell::new(scale_factor));
             let pending_events = Rc::new(RefCell::new(Vec::new()));
+            let touch_origin = Rc::new(Cell::new(None));
 
             let event_handler: IDirectManipulationViewportEventHandler =
                 DirectManipulationEventHandler::new(
                     window,
                     Rc::clone(&scale_factor),
                     Rc::clone(&pending_events),
+                    Rc::clone(&touch_origin),
                 )
                 .into();
 
@@ -86,6 +91,7 @@ impl DirectManipulationHandler {
                 window,
                 scale_factor,
                 pending_events,
+                touch_origin,
             })
         }
     }
@@ -98,8 +104,19 @@ impl DirectManipulationHandler {
         unsafe {
             let pointer_id = wparam.loword() as u32;
             let mut pointer_type = POINTER_INPUT_TYPE::default();
-            if GetPointerType(pointer_id, &mut pointer_type).is_ok() && pointer_type == PT_TOUCHPAD
-            {
+            if GetPointerType(pointer_id, &mut pointer_type).is_err() {
+                return;
+            }
+            if pointer_type == PT_TOUCHPAD {
+                self.touch_origin.set(None);
+                self.viewport.SetContact(pointer_id).log_err();
+            } else if pointer_type == PT_TOUCH {
+                // Phoenix: let a finger on a touchscreen pan lists like a touchpad does
+                // (with inertia). Taps still arrive as clicks; only drags become scrolls.
+                let mut info = POINTER_INFO::default();
+                if GetPointerInfo(pointer_id, &mut info).is_ok() {
+                    self.touch_origin.set(Some(info.ptPixelLocation));
+                }
                 self.viewport.SetContact(pointer_id).log_err();
             }
         }
@@ -143,6 +160,7 @@ struct DirectManipulationEventHandler {
     last_y_offset: Cell<f32>,
     scroll_phase: Cell<TouchPhase>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+    touch_origin: Rc<Cell<Option<POINT>>>,
 }
 
 impl DirectManipulationEventHandler {
@@ -150,6 +168,7 @@ impl DirectManipulationEventHandler {
         window: HWND,
         scale_factor: Rc<Cell<f32>>,
         pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+        touch_origin: Rc<Cell<Option<POINT>>>,
     ) -> Self {
         Self {
             window,
@@ -160,6 +179,7 @@ impl DirectManipulationEventHandler {
             last_y_offset: Cell::new(0.0),
             scroll_phase: Cell::new(TouchPhase::Started),
             pending_events,
+            touch_origin,
         }
     }
 
@@ -197,7 +217,12 @@ impl DirectManipulationEventHandler {
         let scale_factor = self.scale_factor.get();
         unsafe {
             let mut point: POINT = std::mem::zeroed();
-            let _ = GetCursorPos(&mut point);
+            match self.touch_origin.get() {
+                Some(origin) => point = origin,
+                None => {
+                    let _ = GetCursorPos(&mut point);
+                }
+            }
             let _ = ScreenToClient(self.window, &mut point);
             logical_point(point.x as f32, point.y as f32, scale_factor)
         }

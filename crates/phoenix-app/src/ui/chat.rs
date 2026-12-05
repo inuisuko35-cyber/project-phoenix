@@ -663,7 +663,7 @@ fn header(app: &PhoenixApp, cx: &mut Context<PhoenixApp>, in_voice_panel: bool) 
                     let cid = ch.map(|c| c.id);
                     let ring = move |a: &mut PhoenixApp, cx: &mut Context<PhoenixApp>| {
                         if let Some(c) = cid {
-                            a.blocked_write(crate::actions::guard::GuardedWrite::ring_call(c.0), cx);
+                            a.start_dm_call(c, cx);
                         }
                     };
                     d.child(hdr_named("dm-call", "phone-call", ic).on_click(cx.listener(move |a, _, _, cx| ring(a, cx))))

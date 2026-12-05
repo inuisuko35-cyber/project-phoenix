@@ -1445,6 +1445,13 @@ impl Backend for DiscordBackend {
     fn sticker_packs(&self) -> BoxFuture<Vec<phoenix_backend::types::pickers::StickerPackData>> {
         self.with_session(|_, s| expressions::sticker_packs(s))
     }
+    fn ring_call(&self, channel: Id) -> BoxFuture<()> {
+        self.with_session(move |_, s| async move {
+            let path = format!("/channels/{}/call/ring", channel.0);
+            s.rest.request_json(reqwest::Method::POST, &path, Some(serde_json::json!({ "recipients": null }))).await.map_err(api_err)?;
+            Ok(())
+        })
+    }
     fn stop_ringing(&self, channel: Id) -> BoxFuture<()> {
         self.with_session(move |_, s| async move {
             let path = format!("/channels/{}/call/stop-ringing", channel.0);

@@ -350,6 +350,10 @@ pub trait Backend: Send + Sync + 'static {
     fn sticker_packs(&self) -> BoxFuture<Vec<crate::types::pickers::StickerPackData>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// Rings the other people in a DM or group DM call you are in.
+    fn ring_call(&self, _channel: Id) -> BoxFuture<()> {
+        Box::pin(async { Ok(()) })
+    }
     fn stop_ringing(&self, _channel: Id) -> BoxFuture<()> {
         Box::pin(async { Ok(()) })
     }
