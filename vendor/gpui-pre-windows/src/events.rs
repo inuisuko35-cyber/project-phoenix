@@ -517,8 +517,14 @@ impl WindowsWindowInner {
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
         };
-        let x = lparam.signed_loword() as f32;
-        let y = lparam.signed_hiword() as f32;
+        let mut x = lparam.signed_loword() as f32;
+        let mut y = lparam.signed_hiword() as f32;
+        // Phoenix: a finger that panned a list is not a click. Release the button far
+        // outside the window so nothing under the finger gets activated.
+        if mouse_from_touch() && self.state.direct_manipulation.take_touch_panned() {
+            x = -100_000.;
+            y = -100_000.;
+        }
         let click_count = self.state.click_state.current_count.get();
         let scale_factor = self.state.scale_factor.get();
 
@@ -1833,4 +1839,12 @@ fn notify_frame_changed(handle: HWND) {
         )
         .log_err();
     }
+}
+
+/// Mouse messages Windows synthesised from a touchscreen or pen carry this signature.
+fn mouse_from_touch() -> bool {
+    const SIGNATURE_MASK: usize = 0xFFFF_FF00;
+    const MI_WP_SIGNATURE: usize = 0xFF51_5700;
+    let extra = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageExtraInfo() }.0 as usize;
+    extra & SIGNATURE_MASK == MI_WP_SIGNATURE
 }

@@ -2407,6 +2407,11 @@ fn history_list(list: gpui::Stateful<gpui::Div>, cx: &mut Context<PhoenixApp>) -
                 .hover(|s| s.bg(tk(idx::BACKGROUND_MOD_SUBTLE)))
                 .on_click(cx.listener(move |a, _, _, cx| {
                     a.parity.inbox.open = false;
+                    // Looking back through history should never drop you into a call.
+                    let target = match target {
+                        crate::notifications::Target::Voice(ch) => crate::notifications::Target::Channel(ch),
+                        t => t,
+                    };
                     crate::notifications::open_target(a, target, cx);
                     cx.notify();
                 }))

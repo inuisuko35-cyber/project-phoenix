@@ -29,6 +29,9 @@ pub(crate) struct DirectManipulationHandler {
     /// Phoenix: screen point where the current touchscreen contact began. Touch does
     /// not reliably move the cursor, so gestures from a finger report this position.
     touch_origin: Rc<Cell<Option<POINT>>>,
+    /// Phoenix: the current touchscreen contact has scrolled, so its lift must not
+    /// count as a click (a pan over a voice channel used to join it).
+    touch_panned: Cell<bool>,
 }
 
 impl DirectManipulationHandler {
@@ -92,6 +95,7 @@ impl DirectManipulationHandler {
                 scale_factor,
                 pending_events,
                 touch_origin,
+                touch_panned: Cell::new(false),
             })
         }
     }
@@ -113,6 +117,7 @@ impl DirectManipulationHandler {
             } else if pointer_type == PT_TOUCH {
                 // Phoenix: let a finger on a touchscreen pan lists like a touchpad does
                 // (with inertia). Taps still arrive as clicks; only drags become scrolls.
+                self.touch_panned.set(false);
                 let mut info = POINTER_INFO::default();
                 if GetPointerInfo(pointer_id, &mut info).is_ok() {
                     self.touch_origin.set(Some(info.ptPixelLocation));
@@ -129,7 +134,16 @@ impl DirectManipulationHandler {
     }
 
     pub fn drain_events(&self) -> Vec<PlatformInput> {
-        std::mem::take(&mut *self.pending_events.borrow_mut())
+        let events = std::mem::take(&mut *self.pending_events.borrow_mut());
+        if !events.is_empty() && self.touch_origin.get().is_some() {
+            self.touch_panned.set(true);
+        }
+        events
+    }
+
+    /// Whether the touch contact that just lifted was a pan; clears the mark.
+    pub fn take_touch_panned(&self) -> bool {
+        self.touch_panned.replace(false)
     }
 }
 
