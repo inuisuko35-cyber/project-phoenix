@@ -194,8 +194,19 @@ pub fn open_main_window(backend: Arc<dyn backend::Backend>, cx: &mut App) -> Opt
             let hide = tray::running() && weak.upgrade().is_some_and(|v| v.read(cx).prefs.local.minimize_to_tray);
             if hide {
                 w.minimize_window();
+                return false;
             }
-            !hide
+            // Closing the main window quits Phoenix properly: leave the call first and
+            // close the other windows (call mini window, pop-outs). Before, the window
+            // just went away; with another window still open the process stayed in the
+            // call in the background, and reopening Phoenix found you "already" in it.
+            match weak.upgrade() {
+                Some(view) => {
+                    view.update(cx, |app, cx| app.quit(cx));
+                    false
+                }
+                None => true,
+            }
         });
         view.read(cx).focus.clone().focus(window, cx);
         cx.new(|cx| Root::new(view, window, cx))
