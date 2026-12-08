@@ -216,7 +216,52 @@ fn write_image(item: &Image) -> Result<()> {
             set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
     }
+
+    // Phoenix: most Windows apps (Paint, Office, LINE, Discord, chat boxes in browsers)
+    // only paste the standard bitmap format, not "PNG". Without it the copy looked like
+    // it did nothing.
+    if item.format != ImageFormat::Svg {
+        if let Some(dib) = image_to_dib(item.bytes(), item.format) {
+            set_clipboard_bytes(&dib, CF_DIB.0 as u32)?;
+        }
+    }
     Ok(())
+}
+
+/// A CF_DIB block (BITMAPINFOHEADER + bottom-up 32-bit BGR pixels). Transparent areas
+/// are laid over white, since most readers of CF_DIB ignore alpha and would show black.
+fn image_to_dib(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
+    let img_format = gpui_to_image_format(format)?;
+    let rgba = image::load_from_memory_with_format(bytes, img_format)
+        .map_err(|e| log::warn!("Failed to decode image for bitmap copy: {e}"))
+        .ok()?
+        .to_rgba8();
+    Some(rgba_to_dib(rgba.width(), rgba.height(), rgba.as_raw()))
+}
+
+pub(crate) fn rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 40;
+    let mut out = Vec::with_capacity(HEADER + rgba.len());
+    out.extend_from_slice(&(HEADER as u32).to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(height as i32).to_le_bytes()); // positive: bottom-up
+    out.extend_from_slice(&1u16.to_le_bytes()); // planes
+    out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&((width * height * 4) as u32).to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes()); // 72 dpi
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    let row = width as usize * 4;
+    for y in (0..height as usize).rev() {
+        for px in rgba[y * row..(y + 1) * row].chunks_exact(4) {
+            let a = u32::from(px[3]);
+            let over_white = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+            out.extend_from_slice(&[over_white(px[2]), over_white(px[1]), over_white(px[0]), 255]);
+        }
+    }
+    out
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
@@ -390,5 +435,17 @@ impl LockedGlobal {
 impl Drop for LockedGlobal {
     fn drop(&mut self) {
         unsafe { GlobalUnlock(self.global).ok() };
+    }
+}
+
+#[cfg(test)]
+mod dib_tests {
+    #[test]
+    fn dib_is_bottom_up_bgr_over_white() {
+        // 1x2: top red opaque, bottom fully transparent.
+        let dib = super::rgba_to_dib(1, 2, &[255, 0, 0, 255, 0, 0, 0, 0]);
+        assert_eq!(dib.len(), 40 + 8);
+        assert_eq!(&dib[40..44], &[255, 255, 255, 255], "bottom row first, transparent becomes white");
+        assert_eq!(&dib[44..48], &[0, 0, 255, 255], "top row last, red as BGR");
     }
 }
